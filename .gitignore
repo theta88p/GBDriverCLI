@@ -12,3 +12,14 @@ __pycache__/
 /examples/*.bin
 /examples/*.asm
 /examples/*.gbs
+*/.vscode/
+
+AGENTS.md
+build.ps1
+
+/Driver/README.md
+/Driver/SPEC.md
+/Driver/wave-switch-notes.md
+/Driver/*.ps1
+
+/Complier/README.md

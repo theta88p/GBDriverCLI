@@ -1,0 +1,28 @@
+#Title "GB MML Demo"
+#Artist "GBDriverCLI"
+#Copyright "2026"
+#Timebase 96
+
+// Attack, sustain, release. F is a duration in video frames.
+@E0 { 15 F2 | 11 F0 | 7 F2 0 }
+@E1 { 15 7 | 0 F0 | 0 }
+
+// 32 four-bit samples; wave 0 defaults to a triangle if omitted.
+@W1 {
+    0 0 1 1 2 2 3 3 4 4 5 5 6 6 7 7
+    8 8 9 9 10 10 11 11 12 12 13 13 14 14 15 15
+}
+$lead { c e g > c < b g e d }
+\0 { o1 l16 g r > c r < b r > c r }
+
+Music0 {
+    Track0,0 t120 @2 v12 Q6 p2 @v0 o4 l8 L $lead f a > c f e c < a g
+    Track1,1 @1 v7 Q6 p1 o3 l4 L e g e g f a f a
+    Track2,2 @0 v3 Q7 o2 l4 L [2 c g ] f > c < f > c <
+    Track3,3 @0 v8 @v1 L \0 \0
+}
+
+// Sorted Music numbers map to contiguous player indices: 0 -> 0, 1 -> 10.
+Music10 {
+    Track0,0 t120 @2 o4 l8 [2 c d e : g ] c2
+}

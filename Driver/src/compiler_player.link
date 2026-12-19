@@ -1,0 +1,14 @@
+; Compiler ROM template layout: DspGraphSpace marks the free ROM0 space after the player.
+ROM0
+    "DSP note names"
+    org $40
+    "VBlank vector"
+    "DSP text"
+    org $100
+    "Cartridge header"
+    "Sound driver"
+    align 8
+    "Sound driver dispatch"
+    "DSP player"
+    "DSP assets"
+    "DSP graph space"

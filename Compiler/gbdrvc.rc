@@ -1,0 +1,4 @@
+#include <windows.h>
+101 RCDATA "../Driver/build/compiler-player.gb"
+102 RCDATA "../Driver/build/compiler-player.sym"
+103 RCDATA "../Driver/build/gbs-player.gb"

@@ -1,0 +1,34 @@
+// Use he<pace>,<direction>, he*, or vr$xx for a packed volume/envelope register.
+// Song 0: attack, alternating hardware stages, then a release.
+// Song 1: hardware parameters switch every video frame at a fixed pitch.
+// Song 2: hardware attack from zero without repeated software volume updates.
+// Song 3: same stages as song 0, written in packed register form.
+// Song 4: packed registers directly in a track, without a software envelope.
+// Song 5: zero-volume hardware attack directly in a track.
+#Title "Hardware envelope stages"
+@E0 {
+    15 he1,0 F2
+    | 10 he2,0 F2 12 he1,1 F2
+    | 6 he1,0 F2 0 he*
+}
+@E1 { | 15 he1,0 F1 15 he1,1 F1 | 0 he* }
+@E2 { 0 he1,1 F0 }
+Music0 {
+    Track0,0 t120 o4 v12 @2 @v0 Q6 l4 L c e g > c <
+}
+Music1 {
+    Track0,0 t120 o4 v12 @2 @v1 L a%255
+}
+Music2 {
+    Track0,0 t120 o4 v15 @2 @v2 Q6 L a2 r8
+}
+@E3 { vr$F1 F2 | vr$A2 F2 vr$C9 F2 | vr$61 F2 vr$00 }
+Music3 {
+    Track0,0 t120 o4 v12 @2 @v3 Q6 l4 L c e g > c <
+}
+Music4 {
+    Track0,0 t120 o4 l4 @2 L vr$F1 c vr$A9 d vr$C2 e vr$00 r
+}
+Music5 {
+    Track0,0 t120 o4 @2 Q6 L vr$09 a2 r8
+}

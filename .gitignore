@@ -1,0 +1,14 @@
+/bin/
+/.vs/
+/Compiler/obj/
+/Compiler/x64/
+/Compiler/Win32/
+/Compiler/tests/build/
+__pycache__/
+*.pyc
+*.vcxproj.user
+/examples/*.gb
+/examples/*.sym
+/examples/*.bin
+/examples/*.asm
+/examples/*.gbs

@@ -22,4 +22,4 @@ build.ps1
 /Driver/wave-switch-notes.md
 /Driver/*.ps1
 
-/Complier/README.md
+/Compiler/README.md

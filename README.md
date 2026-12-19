@@ -1,81 +1,101 @@
 # GBDriverCLI
 
-ゲームボーイ用サウンドドライバと、FamiDriverCLIのMML記法を参考にしたC++製コンパイラです。
-MMLからGBS音楽ファイルを生成します。明示指定でMBC5のゲームボーイROMも出力できます。
+[日本語](README_jp.md)
 
-## ビルド
+GBDriverCLI compiles Music Macro Language (MML) into Game Boy music files, playable ROMs, or sequence data for the included sound driver.
 
-リポジトリ直下で実行します。
-
-```powershell
-.\build.ps1
-```
-
-指定のVisual Studio 2026 / MSBuild（v145、C++20）でビルドします。
-内蔵プレイヤーは構築済みWSL / UbuntuのRGBDSで生成し、exeのリソースへ埋め込みます。
-コンパイラの実行時にはWSLやRGBDSは不要です。
+## Compiler options
 
 ```powershell
-# 構成変更
-.\build.ps1 -Configuration Debug
-.\build.ps1 -Platform x64
+.\bin\Win32\Release\gbdrvc.exe examples/demo.mml
+.\bin\Win32\Release\gbdrvc.exe examples/demo.mml -c -m -o demo.gbc
+.\bin\Win32\Release\gbdrvc.exe examples/demo.mml --start 10:2 -o preview.gbs
 ```
 
-既定は配布用と同じ32bit構成で、出力先は`bin/Win32/Release/gbdrvc.exe`です。
-`-Platform x64`の64bit構成は`bin/x64/Release/gbdrvc.exe`に出力します（配布・テストには使いません）。
+Pass one MML file in UTF-8, UTF-16 with a BOM, or CP932. By default, the compiler replaces the input extension with `.gbs` and writes the result beside the input file.
 
-## MMLをコンパイルする
+| Option | Effect |
+|---|---|
+| `-s`, `--gbs` | Game Boy Sound file (`.gbs`, default). |
+| `-g`, `--gb` | Game Boy ROM with a channel display (`.gb`) and BGB symbols (`.sym`). |
+| `-c`, `--gbc` | Color ROM (`.gbc`). The display is monochrome on the original Game Boy. |
+| `-m`, `--meter` | Add a CPU meter to `-g` or `-c` output. |
+| `-r`, `--raw` | Driver v1 sequence data (`.bin`). |
+| `-a`, `--asm` | RGBDS assembly include (`.asm`). |
+| `-o path`, `--output path` | Set the output path relative to the current directory. Without a format flag, a recognized extension selects the format (`.s` also selects assembly). |
+| `--start [music:]bar` | Override `!` and start at bar 1 or later. `17` means bar 17 of the lowest-numbered song. `10:2` means bar 2 of `Music10`. |
+| `-h`, `--help`, `/?` | Show help. |
+| `--version` | Show the compiler version. |
+| `--` | Treat subsequent arguments as filenames. |
 
-```powershell
-.\bin\Win32\Release\gbdrvc.exe .\examples\demo.mml
+## Writing MML
+
+```mml
+#Title "First Song"
+#Timebase 96
+
+Music0 {
+    Track0,0 t120 @2 v12 o4 l8 L c d e f g4 r4
+    Track1,1      @1 v8  o3 l4 L c   g   c  g
+}
 ```
 
-既定では`examples/demo.gbs`を生成します。GBS対応プレイヤーで再生してください。
-最も小さいMusic番号を先頭曲にし、複数曲はプレイヤーの選曲機能で切り替えできます。
-タイトル・作曲者・著作権はGBSヘッダへ格納します。
+Both tracks repeat one bar at 120 BPM. `MusicN` defines a song (0–65535). By default, songs appear in ascending numerical order. In `TrackN,D`, N is the track number (0–7) and D selects the sound channel.
 
-```powershell
-# 出力名を指定（GBS）
-.\bin\Win32\Release\gbdrvc.exe .\examples\demo.mml -o .\Driver\build\song.gbs
+| D | Channel | Tone `@n` | Volume `vn` |
+|---|---|---|---|
+| 0 | CH1 pulse with sweep | Duty 0–3 | 0–15 |
+| 1 | CH2 pulse | Duty 0–3 | 0–15 |
+| 2 | CH3 wave | Wave ID 0–254 | 0–3 |
+| 3 | CH4 noise | 0 or 1 | 0–15 |
 
-# 演奏画面（DSP）付きのROMとBGB用シンボルを出力
-.\bin\Win32\Release\gbdrvc.exe .\examples\demo.mml -g
+### Notes and playback
 
-# ゲーム組み込み用の曲データ
-.\bin\Win32\Release\gbdrvc.exe .\examples\demo.mml -r
+| Command | Effect |
+|---|---|
+| `#Title "…"`, `#Artist "…"`, `#Copyright "…"` | Set GBS metadata, one directive per line. |
+| `#Timebase 96` | Ticks per whole note (default 96). `--start` counts one whole note as one bar. |
+| `t120`, `o4`, `>`, `<` | Set tempo in BPM and octave (0–8). Raise or lower the octave with `>` or `<`. |
+| `c d e f g a b`, `r` | Play a note or rest. Append `+` or `#` for a sharp and `-` for a flat. |
+| `l8`, `c4`, `c4.`, `c4^8` | Default to eighth notes. Play a quarter note, a dotted quarter, or a quarter extended by an eighth. |
+| `l%12`, `c%6`, `d~3` | Use ticks for the default length or one note. A grace note such as `d~3` takes 3 ticks from the next note or rest. |
+| `c&d`, `r-4` | Slur two notes. `r-4` disables envelopes before a quarter rest. |
+| `Q6`, `q3`, `u6` | Sound for 6/8 of the length, shorten by 3 ticks, or sound for at most 6 ticks. Zero restores full length. |
+| `K2`, `k-1` | Set the transposition in semitones or adjust it relative to the current setting. |
+| `v12`, `v+2`, `v-1` | Set, raise, or lower volume. |
+| `p3`, `@pan3`, `@mv7,7` | Pan 0 off, 1 right, 2 left, 3 both. `@mv` sets left and right master levels (0–7 each). |
+| `[2 c d : e ]` | Play `c d e c d`. The last pass skips everything after `:` up to `]`. |
+| `L`, `!`, `@p1` | Loop from `L` at the end of the track. Mark a playback start with `!`. Switch to `Music1` with `@p1`. |
+| `$lead { c e g }`, `\0 { c g }` | Define a macro or subroutine outside a song. Use `$lead` or `\0` in a track. Loops and calls share a three-level nesting limit. |
+| `//`, `;`, `/* … */` | Line comments and block comments. |
 
-# RGBDS用データ
-.\bin\Win32\Release\gbdrvc.exe .\examples\demo.mml -a
+### Waves and effects
+
+```mml
+@E0 { 15 F2 | 11 F0 | 7 F2 0 }
+Music0 {
+    Track0,0 t120 @2 v15 @v0 Q6 o4 l4 L c e g r
+}
 ```
 
-- [MMLの書き方・コマンド・ファミコン版との差分](Compiler/README.md)
-- [GBドライバの使い方・処理負荷](Driver/README.md)
-- [GBドライバのバイナリ仕様](Driver/SPEC.md)
-- [4音源のMMLサンプル](examples/demo.mml)
-- [波形切り替え確認用MML](examples/wave-switch.mml)
-- [ソフトウェア／ハードウェア複合エンベロープのMML](examples/hardware-envelope.mml)
-- [GBMC等の調査と波形切り替え改善](Driver/wave-switch-notes.md)
+`@v0` applies envelope 0 to volume. The first section plays once, the middle section sustains the note, and the last section starts at key-off. `F2` lasts two video frames. `F0` holds the value.
 
-GBS出力は標準のVBlank更新に対応しています。曲データはROMバンク1から16 KiBごとのバンクに置き、ドライバがバンクを切り替えて読みます。
-1曲が複数バンクにまたがってもよく、全体で255バンク（約4 MiB）まで入ります。
-初代GBとカラーGBの通常速度を想定し、実機での聴感確認は今後の課題です。
+| Command | Effect |
+|---|---|
+| `@W1 { … }` | Define a CH3 wave with exactly 32 samples (0–15). Select it with `@1`. Wave 0 defaults to a triangle. |
+| `@v0`, `@f0`, `@n0`, `@t0` | Apply `@E0` to volume, period, note offset, or tone. Append a delay as in `@v0,3`. Use `*` in place of the ID to disable the effect. |
+| `#OffsetV`, `#OffsetF`, `#OffsetN`, `#OffsetT` | Add the specified offset to the corresponding envelope IDs. |
+| `@d-2`, `@fs1` | Detune (−128 to 127) and period envelope shift (0–7). Unavailable on noise. |
+| `s0,12,2,1`, `s*` | Software period sweep on CH1–3. Specify start, end, delay and speed (±1–7). `s*` stops it. |
+| `hs2,0,3`, `hs*` | CH1 hardware sweep. Set pace (0–7), direction (0 down, 1 up), and shift (0–7). `hs*` disables it. |
+| `he1,0`, `he*`, `vr$F1` | Pulse and noise hardware envelope. Set pace (0–7) and direction (0 decrease, 1 increase), disable it, or supply the packed volume and envelope byte. |
+| `nr$35` | Set the CH4 noise register directly. |
+| `pd2,6,16`, `pd*` | Pseudo-delay. Set distance, volume and length denominator, or turn it off. |
+| `@M0 { c4 d4 v8 }`, `@m0`, `@m*` | Define a note map, select it, or disable it. Use one entry per line. Here C4 becomes D4 at volume 8. |
+| `w address,value` | Write a byte to a memory address during playback. |
 
-## 検証
+## Examples
 
-ビルド後、この環境のPython 3.14で実行できます。
-エミュレータ検証には`Driver/.tools/test-python`のPyBoy 2.6.1とnumpy 2.5.5（Python 3.14用）を使います。
-
-```powershell
-$python = (& py -3.14 -c "import sys; print(sys.executable)")
-& $python .\Compiler\tests\test_compiler.py
-.\Driver\build.ps1 -Target @('all', 'test-rom', 'smoke')
-& $python .\Driver\tests\test_driver.py
-```
-
-コンパイラの42テストには異常系・文字コード・単独exe実行に加え、
-生成したROMのDMG/CGBでの各1,000フレーム再生と曲切り替えを含みます。
-GBSはlibgmeで実際に再生し、曲選択・再初期化・4音源の発音・音程・メタデータ・複合エンベロープの増加／減衰を検証します。
-この環境ではMSYS2のlibgmeを自動検出します。別の場所にある場合は`GME_LIBRARY`へライブラリのパスを指定してください。
-libgmeが見つからない環境ではGBSの実再生テストのみスキップします。コンパイラの実行時にlibgmeは不要です。
-ドライバ側は112項目とデモ連続再生を検証します。
-ソースの既存文字コードを保持し、追加テキストはUTF-8・CRLFで保存しています。
+- [Four channels and multiple songs](examples/demo.mml)
+- [Switching CH3 waves](examples/wave-switch.mml)
+- [Combining software and hardware envelopes](examples/hardware-envelope.mml)

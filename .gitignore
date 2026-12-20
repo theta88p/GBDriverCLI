@@ -15,12 +15,10 @@ __pycache__/
 */.vscode/
 
 AGENTS.md
-build.ps1
 
 /Driver/README.md
 /Driver/SPEC.md
 /Driver/wave-switch-notes.md
-/Driver/*.ps1
 
 /Compiler/README.md
 /Compiler/gbdrvc.aps

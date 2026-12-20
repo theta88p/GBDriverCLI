@@ -288,7 +288,13 @@ struct Track { int id=0,device=0; Block body; };
 struct Song { int id=0,timebase=96; std::map<int,Track> tracks; Location location; };
 // Original: an offset in the original sequence of a partial-playback entry.
 enum class RefKind { Envelope, Sub, Song, Local, Original };
-struct Ref { std::size_t pos=0; RefKind kind; int id=0; Location location; };
+struct NoteLength {
+    int value=4;
+    bool raw=false;
+    auto operator<=>(const NoteLength&) const = default;
+};
+using SubKey=std::tuple<int,int,NoteLength>; // number, device, inherited l
+struct Ref { std::size_t pos=0; RefKind kind; int id=0; Location location; NoteLength inherited{}; };
 struct Code {
     std::vector<Byte> bytes;
     std::vector<Ref> refs;
@@ -300,6 +306,7 @@ struct Code {
     // A subroutine's driver default length on return: devUnchanged when it
     // never sets one, devUnknown when it cannot be known.
     int exitDev=-2;
+    NoteLength exitLength;
 };
 // No note that a pass may round (see roundPass).
 constexpr std::size_t noNote=static_cast<std::size_t>(-1);
@@ -380,7 +387,7 @@ class Reader {
     std::map<int,std::array<Byte,16>> waves;
     std::map<int,Block> subDefs;
     std::map<int,int> subTimebases; // the last #Timebase before each subroutine
-    std::map<std::pair<int,int>,Code> subCodes;
+    std::map<SubKey,Code> subCodes;
     std::set<std::pair<int,int>> subBuilding;
     std::map<std::string,Block> macros;
     std::map<int,std::map<int,MapEntry>> noteMaps;
@@ -400,8 +407,8 @@ class Reader {
     void readEnvelope(int id,Block body);
     void readWave(int id,Block body);
     void readMap(int id,Block body);
-    Code compile(const Block& body,int device,bool sub);
-    Code& subroutine(int id,int device,const Location& at);
+    Code compile(const Block& body,int device,bool sub,NoteLength initial={});
+    Code& subroutine(int id,int device,NoteLength initial,const Location& at);
     void sequence(Cursor& c,State& state,Code& code,bool controlsOnly=false);
     void atCommand(Cursor& c,State& s,Code& out,bool controlsOnly);
     int noteNumber(Cursor& c);
@@ -936,14 +943,17 @@ void Reader::sequence(Cursor& c,State& s,Code& out,bool controlsOnly) {
         } else if (cmd=='\\') {
             if (controlsOnly) at.error("Subroutine calls are not allowed in a note map.");
             const int id=c.range(0,65535,"Subroutine number");
-            const auto& sub=subroutine(id,s.device,at);
+            const NoteLength initial{s.length,s.rawLength};
+            const auto& sub=subroutine(id,s.device,initial,at);
             const int depth=static_cast<int>(s.loops.size())+1+sub.requiredDepth;
             if (depth>3) at.error("Combined loop/subroutine nesting exceeds three levels.");
             out.requiredDepth=(std::max)(out.requiredDepth,depth);
             op(out,0xF8); reference(out,RefKind::Sub,id,at);
+            out.refs.back().inherited=initial;
             // The call plays the subroutine's rounded ticks; carry its error.
             s.ticks+=sub.ticks;
             timed(at,[&] { s.fraction+=sub.ideal-sub.ticks; });
+            s.length=sub.exitLength.value; s.rawLength=sub.exitLength.raw;
             if (sub.exitDev!=devUnchanged) s.setDev(sub.exitDev);
             s.lastNote=noNote;
         } else if (cmd=='!') {
@@ -1034,8 +1044,9 @@ void Reader::sequence(Cursor& c,State& s,Code& out,bool controlsOnly) {
     }
 }
 
-Code Reader::compile(const Block& body,int device,bool sub) {
+Code Reader::compile(const Block& body,int device,bool sub,NoteLength initial) {
     State state; state.device=device; state.volume=device==2?3:15; Code code;
+    state.length=initial.value; state.rawLength=initial.raw;
     // A track starts with the default length of its song descriptor; a
     // subroutine with its caller's.
     state.devLen=sub?devUnchanged:std::clamp(timebase/4,1,255);
@@ -1058,22 +1069,24 @@ Code Reader::compile(const Block& body,int device,bool sub) {
     // The L loop plays again with the default length it was compiled with.
     if (state.forever && state.foreverDepends && state.foreverDev>0 && state.devLen!=state.foreverDev) emit(code,0xEE,state.foreverDev);
     code.exitDev=state.devLen;
+    code.exitLength={state.length,state.rawLength};
     op(code,sub?0x6E:0x7F);
     return code;
 }
-Code& Reader::subroutine(int id,int device,const Location& at) {
-    const auto key=std::pair{id,device};
-    if (subBuilding.contains(key)) at.error("Recursive subroutine \\"+std::to_string(id)+".");
+Code& Reader::subroutine(int id,int device,NoteLength initial,const Location& at) {
+    const auto active=std::pair{id,device};
+    const SubKey key{id,device,initial};
+    if (subBuilding.contains(active)) at.error("Recursive subroutine \\"+std::to_string(id)+".");
     if (subCodes.contains(key)) return subCodes.at(key);
     if (!subDefs.contains(id)) at.error("Undefined subroutine \\"+std::to_string(id)+".");
     if (subBuilding.size()>=3) at.error("Subroutine call nesting exceeds three levels.");
-    subBuilding.insert(key);
+    subBuilding.insert(active);
     // A subroutine keeps the #Timebase it was defined under, whoever calls it.
     const int callerTimebase=timebase;
     timebase=subTimebases.at(id);
-    auto code=compile(subDefs.at(id),device,true);
+    auto code=compile(subDefs.at(id),device,true,initial);
     timebase=callerTimebase;
-    subBuilding.erase(key);
+    subBuilding.erase(active);
     return subCodes.emplace(key,std::move(code)).first->second;
 }
 
@@ -1141,7 +1154,7 @@ Halt Reader::simulate(Sim& s,int device,const std::function<bool(Sim&,Byte)>& vi
             const auto* sub=refAt(*s.code,s.pc+1);
             if (!sub) throw std::runtime_error("Internal subroutine relocation error.");
             s.stack.push_back({true,0,s.code,s.pc+4});
-            s.code=&subCodes.at({sub->id,device}); s.pc=0;
+            s.code=&subCodes.at({sub->id,device,sub->inherited}); s.pc=0;
         } else if (cmd==0xED) s.forever=++s.pc; // L is only in a track, outside loops
         else if (cmd==0x7F) { if (!s.forever) return Halt::Ended; s.pc=*s.forever; }
         else if (cmd==0x76) return Halt::Song;
@@ -1363,7 +1376,8 @@ void Reader::link() {
     const int waveCount=waves.empty()?1:waves.rbegin()->first+1;
     data={'G','B','D',2,static_cast<Byte>(songs.size()),static_cast<Byte>(waveCount)};
     data.resize(9+3*songs.size(),0);
-    std::map<std::pair<int,int>,std::size_t> trackPatches,trackPositions,subPositions;
+    std::map<std::pair<int,int>,std::size_t> trackPatches,trackPositions;
+    std::map<SubKey,std::size_t> subPositions;
     std::map<int,std::size_t> envPositions;
     std::vector<std::size_t> starts;
     std::size_t index=0;
@@ -1417,7 +1431,10 @@ void Reader::link() {
     };
     for (const auto& [key,code]:subCodes) {
         subPositions[key]=place(code);
-        result.symbols.emplace_back("Sub"+std::to_string(key.first)+"_Device"+std::to_string(key.second),subPositions[key]);
+        const auto& [id,device,length]=key;
+        auto name="Sub"+std::to_string(id)+"_Device"+std::to_string(device);
+        if (length!=NoteLength{}) name+=(length.raw?"_Ticks":"_L")+std::to_string(length.value);
+        result.symbols.emplace_back(name,subPositions[key]);
     }
     for (const auto& [key,code]:tracks) {
         const auto pos=place(code); trackPositions[key]=pos; starts.push_back(pos);
@@ -1434,7 +1451,7 @@ void Reader::link() {
         for (const auto& ref:code.refs) {
             std::size_t value=0;
             if (ref.kind==RefKind::Envelope) value=envPositions.at(ref.id);
-            else if (ref.kind==RefKind::Sub) value=subPositions.at({ref.id,device});
+            else if (ref.kind==RefKind::Sub) value=subPositions.at({ref.id,device,ref.inherited});
             else if (ref.kind==RefKind::Local) value=at.at(static_cast<std::size_t>(ref.id));
             else if (ref.kind==RefKind::Original) value=placed.at(original).at(static_cast<std::size_t>(ref.id));
             else {
@@ -1445,7 +1462,7 @@ void Reader::link() {
             putFar(at.at(ref.pos),value);
         }
     };
-    for (const auto& [key,code]:subCodes) relocate(code,key.second);
+    for (const auto& [key,code]:subCodes) relocate(code,std::get<1>(key));
     for (const auto& [key,code]:tracks) relocate(code,songs.at(key.first).tracks.at(key.second).device);
     for (const auto& [key,code]:entries) relocate(code,songs.at(key.first).tracks.at(key.second).device,&tracks.at(key));
     validateRuns(starts);

@@ -173,6 +173,12 @@ class CompilerTests(unittest.TestCase):
         code=long_form(track(data)[0])
         self.assertEqual(long_form(data[far(code,1):far(code,1)+7],None),bytes([176,1,176,2,176,2,110]))
         self.assertEqual(list(code[-3:]),[176,23,127])
+        inherited=self.binary(r'\1 { ccc } Music0 { Track0,0 l64 \1 \1 c4 }')
+        calls=long_form(track(inherited)[0])
+        self.assertEqual(calls[-3:],code[-3:])
+        for offset in (1,5):
+            pos=far(calls,offset)
+            self.assertEqual(inherited[pos:pos+7],bytes([176,1,176,2,176,2,110]))
         # So is the L loop.
         code,_=track(self.binary('Music0 { Track0,0 c4 L l64 ccc }'))
         self.assertEqual(list(long_form(code)),[176,24,0xED,176,1,176,2,176,2,127])
@@ -232,7 +238,7 @@ class CompilerTests(unittest.TestCase):
         self.assertEqual(code[4:],bytes([0x30,0xB0,24,0x7F]))
         data=self.binary('\\1 { c c } Music0 { Track0,0 l8 \\1 c8 c4 }')
         code,_=track(data)
-        self.assertEqual(data[far(code,3):far(code,3)+5],bytes([0xB0,24,0xB0,24,0x6E]))
+        self.assertEqual(data[far(code,3):far(code,3)+5],bytes([0xB0,12,0xB0,12,0x6E]))
         self.assertEqual(code[6:],bytes([0x30,0xB0,24,0x7F]))
         # A pass rounded to whole ticks gives its last note a length byte again.
         code,_=track(self.binary('#Timebase 100\nMusic0 { Track0,0 l%8 [2 l12 cc] }'))
@@ -250,6 +256,18 @@ class CompilerTests(unittest.TestCase):
     def test_macros_forward_nested_and_longest_name(self):
         data=self.binary('Music0 { Track0,0 $abc $a }\n$a { c }\n$abc { $a d }')
         self.assertEqual(long_form(track(data)[0]),bytes([176,24,178,24,176,24,127]))
+
+    def test_subroutine_inherited_length(self):
+        data=self.binary(r'\1 { c } Music0 { Track0,0 l8 \1 \1 l16 \1 l%8 \1 }')
+        code,_=track(data)
+        self.assertEqual(far(code,3),far(code,7))
+        for offset,ticks in [(3,12),(13,6),(19,8)]:
+            pos=far(code,offset)
+            self.assertEqual(data[pos:pos+3],bytes([0xB0,ticks,0x6E]))
+        data=self.binary(r'\1 { \2 } \2 { c l16 } Music0 { Track0,0 l8 \1 c }')
+        code,_=track(data)
+        self.assertEqual(code[6:],bytes([0x30,0x7F]))
+        self.assertEqual(data[far(data,far(code,3)+1)+1],12)
 
     def test_loop_relocations_and_subroutines(self):
         data=self.binary('\\1 { d }\nMusic0 { Track0,0 [2 c : \\1 ] e }')

@@ -117,6 +117,9 @@
     <Manifest>
       <EnableSegmentHeap>true</EnableSegmentHeap>
     </Manifest>
+    <PostBuildEvent>
+      <Command>powershell -File "$(SolutionDir)PostBuildScript.ps1" -solutionDir $(SolutionDir) -targetDir $(TargetDir) -targetPath $(TargetPath)</Command>
+    </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <ClCompile>
@@ -160,15 +163,14 @@
   <ItemGroup>
     <ClInclude Include="MMLReader.h" />
     <ClInclude Include="FileWriter.h" />
+    <ClInclude Include="resource.h" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="gbdrvc.rc">
       <AdditionalInputs>$(ProjectDir)..\Driver\build\compiler-player.gb;$(ProjectDir)..\Driver\build\compiler-player.sym;$(ProjectDir)..\Driver\build\gbs-player.gb;%(AdditionalInputs)</AdditionalInputs>
     </ResourceCompile>
   </ItemGroup>
-  <Target Name="BuildDriverTemplate" BeforeTargets="PrepareForBuild"
-          Inputs="$(ProjectDir)..\Driver\src\driver.asm;$(ProjectDir)..\Driver\src\driver.inc;$(ProjectDir)..\Driver\src\periods.inc;$(ProjectDir)..\Driver\src\player.asm;$(ProjectDir)..\Driver\src\dsp_player.asm;$(ProjectDir)..\Driver\src\dsp_assets.inc;$(ProjectDir)..\Driver\src\demo.asm;$(ProjectDir)..\Driver\src\gbs_player.asm;$(ProjectDir)..\Driver\src\compiler_player.link;$(ProjectDir)..\Driver\Makefile;$(ProjectDir)..\Driver\build.ps1"
-          Outputs="$(ProjectDir)..\Driver\build\compiler-player.gb;$(ProjectDir)..\Driver\build\compiler-player.sym;$(ProjectDir)..\Driver\build\gbs-player.gb;$(ProjectDir)..\Driver\build\gbs-player.sym">
+  <Target Name="BuildDriverTemplate" BeforeTargets="PrepareForBuild" Inputs="$(ProjectDir)..\Driver\src\driver.asm;$(ProjectDir)..\Driver\src\driver.inc;$(ProjectDir)..\Driver\src\periods.inc;$(ProjectDir)..\Driver\src\player.asm;$(ProjectDir)..\Driver\src\dsp_player.asm;$(ProjectDir)..\Driver\src\dsp_assets.inc;$(ProjectDir)..\Driver\src\demo.asm;$(ProjectDir)..\Driver\src\gbs_player.asm;$(ProjectDir)..\Driver\src\compiler_player.link;$(ProjectDir)..\Driver\Makefile;$(ProjectDir)..\Driver\build.ps1" Outputs="$(ProjectDir)..\Driver\build\compiler-player.gb;$(ProjectDir)..\Driver\build\compiler-player.sym;$(ProjectDir)..\Driver\build\gbs-player.gb;$(ProjectDir)..\Driver\build\gbs-player.sym">
     <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(ProjectDir)..\Driver\build.ps1&quot; -Target compiler-template" />
   </Target>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

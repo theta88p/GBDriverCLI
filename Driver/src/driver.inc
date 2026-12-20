@@ -134,8 +134,7 @@ DEF tPerDetune EQU 75
 DEF tPerPitch EQU 76
 DEF tPerShift EQU 77
 DEF tPerPeriod EQU 78
-; Gate cache: the note length the gate was last computed for (0: empty) and the
-; result. SetGate empties it.
+; Q caches length and result. q uses tGateLen as a valid flag for tGateAhead.
 DEF tGateLen EQU 80
 DEF tGateOut EQU 81
 DEF eDelay EQU 2
@@ -172,7 +171,9 @@ DEF tVolumeMax EQU tBaseNote + 1
 ; Track settings suspended by a direct vr register override.
 DEF tSavedVolume EQU tVolumeMax + 1
 DEF tSavedHEnv EQU tSavedVolume + 1
-ASSERT tSavedHEnv < TRACK_FIELDS
+; Cached 8.16 tick distance to look ahead for a q gate.
+DEF tGateAhead EQU tSavedHEnv + 1
+ASSERT tGateAhead + 3 <= TRACK_FIELDS
 ; wApuShadow is page aligned and indexed by the low byte of an APU register,
 ; so a device's entries are found from its NRx2 address (5 apart per device).
 ; Volume: last NRx2 (NR32 for the wave). Key-on: set to 1 when the device is

@@ -60,7 +60,7 @@ Both tracks repeat one bar at 120 BPM. `MusicN` defines a song (0–65535). By d
 | `l8`, `c4`, `c4.`, `c4^8` | Default to eighth notes. Play a quarter note, a dotted quarter, or a quarter extended by an eighth. |
 | `l%12`, `c%6`, `d~3` | Use ticks for the default length or one note. A grace note such as `d~3` takes 3 ticks from the next note or rest. |
 | `c&d`, `r-4` | Slur two notes. `r-4` disables envelopes before a quarter rest. |
-| `Q6`, `q3`, `u6` | Sound for 6/8 of the length, shorten by 3 ticks, or sound for at most 6 ticks. Zero restores full length. |
+| `Q6`, `q3`, `u6` | Sound for 6/8 of the length, key off 3 frames early, or sound for at most 6 frames. `q` and `u` accept 0–63 frames (one frame ≈ 16.74 ms). A short note keeps at least its attack frame. Zero restores full length. |
 | `K2`, `k-1` | Set the transposition in semitones or adjust it relative to the current setting. |
 | `v12`, `v+2`, `v-1` | Set, raise, or lower volume. |
 | `p3`, `@pan3`, `@mv7,7` | Pan 0 off, 1 right, 2 left, 3 both. `@mv` sets left and right master levels (0–7 each). |

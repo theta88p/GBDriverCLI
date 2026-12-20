@@ -740,6 +740,62 @@ class CompilerTests(unittest.TestCase):
                 p=self.run_cli(f'Music0 {{Track0,0 s0,12,0,{speed} a}}',success=False)
                 self.assertIn('speed',p.stderr.lower())
 
+    def test_frame_gates(self):
+        sys.path.insert(0,str(ROOT/'Driver/tests'))
+        from test_driver import Player
+        output=ROOT/'Driver/build/frame-gates.gb'
+        # Track 0 provides independent note boundaries, including fractional
+        # ticks, several ticks in a frame, and a tempo change during a note.
+        for tempo in (60,112,300):
+            with self.subTest(tempo=tempo):
+                self.run_cli(f"""Music0 {{
+                    Track0,0 t{tempo} c%24 d%24 e%24 f%24 g%24
+                    Track1,1 u4 c%24 d%24 u63 e%24 u0 f%24 g%24
+                    Track2,2 v3 q3 c%24 d%24 q63 e%24 q0 f%24 g%24
+                    Track3,3 r%30 t150 r%100
+                }}""",['-g','-o',str(output)])
+                player=Player('frame-gates')
+                try:
+                    frames=player.run(0,240)
+                finally:
+                    player.close()
+                self.assertTrue(all(f['error']==0 for f in frames))
+                notes=[f['tracks'][0][8] for f in frames]
+                starts=[0]+[i for i in range(1,len(notes)) if notes[i]!=notes[i-1]]
+                self.assertGreaterEqual(len(starts),5)
+                for j,(start,end) in enumerate(zip(starts,starts[1:5])):
+                    length=end-start
+                    for track,on in [(1,4 if j<2 else length),
+                                     (2,[length-3,length-3,1,length][j])]:
+                        actual=[bool(f['tracks'][track][10]) for f in frames[start:end]]
+                        self.assertEqual(actual,[True]*on+[False]*(length-on),(track,j))
+
+    def test_frame_gates_keep_time_at_several_ticks_per_frame(self):
+        sys.path.insert(0,str(ROOT/'Driver/tests'))
+        from test_driver import Player
+        output=ROOT/'Driver/build/frame-gates-fast.gb'
+        # u and q count frames, so their counters may exceed the ticks left.
+        # Every track must still cross its note boundaries with track 0.
+        notes='[4 c%5 d%7 e%3 f%11 g%24]'
+        for tempo in (300,500):
+            with self.subTest(tempo=tempo):
+                self.run_cli(f"""Music0 {{
+                    Track0,0 t{tempo} {notes}
+                    Track1,1 u63 {notes}
+                    Track2,2 v3 q2 {notes}
+                    Track3,1 Q4 {notes}
+                }}""",['-g','-o',str(output)])
+                player=Player('frame-gates-fast')
+                try:
+                    frames=player.run(0,120)
+                finally:
+                    player.close()
+                self.assertTrue(all(f['error']==0 for f in frames))
+                for i,f in enumerate(frames):
+                    # Active, remaining length and note.
+                    states=[(t[0],t[4],t[8]) for t in f['tracks'][:4]]
+                    self.assertEqual(states,[states[0]]*4,i)
+
     def test_wave_native_volume_levels(self):
         sys.path.insert(0,str(ROOT/'Driver/tests'))
         from test_driver import Player

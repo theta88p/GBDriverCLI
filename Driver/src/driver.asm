@@ -402,11 +402,15 @@ AdvanceTrack:
 .step:
     ldh [hRemaining], a
     ld b, a
-    ; B = ticks up to the next event. A nonzero gate counter never exceeds
-    ; the remaining note length.
+    ; B = ticks up to the next event. Only Q counts its gate in ticks; its
+    ; nonzero counter never exceeds the remaining note length.
+    tr_get tGate
+    cp $C0
+    jr c, .length
     tr_get tGateCtr
     and a
     jr nz, .limit
+.length:
     tr_get tLength
     and a
     jr nz, .limit
@@ -457,11 +461,15 @@ TickTrack:
     jr c, LoadSequence
     tr_set tLength
     jr z, LoadSequence
+    tr_get tGate
+    cp $C0
+    ret c                   ; only Q counts ticks
     tr_get tGateCtr
     sub b
     ret c                   ; gate already off
     tr_set tGateCtr
     ret nz
+GateOff:
     tr_word tPtr
     tr_get tBank
     ld [rROMB0], a
@@ -553,8 +561,16 @@ StartNote:
     ; other, so the last result is reused while the length is the same.
     tr_get tGate
     and a
-    jr nz, .shaped
-    ld a, c                 ; no gate: the whole length
+    jr z, .gate             ; whole length
+    cp $C0
+    jr nc, .shaped
+    cp $80
+    jr c, .shorten
+    and $3F                 ; u: include this frame's initial decrement
+    inc a
+    jr .gate
+.shorten:
+    ld a, 2                 ; q: skip the attack frame, then test each frame
 .gate:
     tr_set tGateCtr
     xor a
@@ -591,30 +607,13 @@ StartNote:
     tr_set tGateLen
     ld a, b
     and $3F
-    bit 7, b
-    jr nz, .upper
-    bit 6, b
-    jr z, .whole
-    ; q: length - value.
-    ld l, a
-    ld a, c
-    sub l
-    jr c, .minimum
-    jr .clamp
-.upper:
-    bit 6, b
-    jr nz, .ratio
-    ; u: value ticks, at most the length.
-    cp c
-    jr c, .clamp
-.whole:
-    ld a, c
-    jr .save
-.ratio:
     ; Q: length * ratio / 8 (ratio 0..8). Halving after each ratio bit from
     ; the lowest keeps the sum within A and carry and floors like a single /8.
     cp 8
-    jr z, .whole
+    jr nz, .ratio
+    ld a, c
+    jr .save
+.ratio:
     jp nc, BadValue
     ld b, a
     xor a
@@ -625,10 +624,8 @@ StartNote:
 .half\@:
         rra
     ENDR
-.clamp:
     and a
     jr nz, .save
-.minimum:
     ld a, 1
 .save:
     tr_set tGateOut
@@ -753,6 +750,13 @@ SetTempo:
     ld [wTempo], a
     ld a, h
     ld [wTempo + 1], a
+    ; All tracks share the tempo. Invalidate even a q already in progress.
+    ld hl, wTracks + tGateLen
+    xor a
+    REPT MAX_TRACK
+        ld [hl], a
+        inc h
+    ENDR
     jp ContinueSequence
 PlaySong:
     read_seq
@@ -1450,8 +1454,90 @@ MACRO uncount_env
 .restored\@:
 ENDM
 
+; Called once a frame, including frames with no tick. D = track page.
+FrameGate:
+    tr_get tGateCtr
+    and a
+    ret z
+    ld b, a
+    tr_get tGate
+    cp $C0
+    ret nc
+    cp $80
+    jr c, .shorten
+    ld a, b
+    dec a
+    tr_set tGateCtr
+    ret nz
+    jp GateOff
+.shorten:
+    dec b
+    jr z, .predict
+    ld a, b
+    tr_set tGateCtr
+    ret
+.predict:
+    tr_get tGateLen
+    and a
+    call z, CacheGateAhead
+    ; floor(accumulator + q * tempo) >= remaining ticks?
+    ld hl, wTempoAccum
+    tr_get tGateAhead
+    add [hl]
+    inc hl
+    tr_get tGateAhead + 1
+    adc [hl]
+    tr_get tGateAhead + 2
+    adc 0
+    ld b, a
+    tr_get tLength
+    cp b
+    jr c, .release
+    ret nz
+.release:
+    xor a
+    tr_set tGateCtr
+    jp GateOff
+
+; Six-bit frame count times 8.16 ticks/frame fits in 24 bits (63 * <4).
+CacheGateAhead:
+    tr_get tGate
+    add a
+    add a
+    ld c, a
+    ld b, 6
+    ld hl, 0
+    ld e, l
+.loop:
+    add hl, hl
+    rl e
+    sla c
+    jr nc, .next
+    ld a, [wTempo]
+    add l
+    ld l, a
+    ld a, [wTempo + 1]
+    adc h
+    ld h, a
+    ld a, [wTempo + 2]
+    adc e
+    ld e, a
+.next:
+    dec b
+    jr nz, .loop
+    ld a, e
+    tr_set tGateAhead + 2
+    ld a, h
+    tr_set tGateAhead + 1
+    ld a, l
+    tr_set tGateAhead
+    ld a, 1
+    tr_set tGateLen
+    ret
+
 UpdateTrack:
     ; Runs once a frame, so envelopes and sweeps advance once a frame.
+    call FrameGate
     ; A static track only counts its envelopes down: every output field keeps
     ; the value of the last full update.
     tr_get tStatic

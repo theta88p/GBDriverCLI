@@ -171,7 +171,10 @@ ASSERT tVEnv == 40 && tFEnv == 48 && tNEnv == 56 && tTEnv == 64
 ASSERT tGateOut + 1 <= tStack
 ; Channel-native volume maximum (15, or 3 for the wave channel), set with the device.
 DEF tVolumeMax EQU tBaseNote + 1
-ASSERT tVolumeMax < TRACK_FIELDS
+; Track settings suspended by a direct vr register override.
+DEF tSavedVolume EQU tVolumeMax + 1
+DEF tSavedHEnv EQU tSavedVolume + 1
+ASSERT tSavedHEnv < TRACK_FIELDS
 ; wApuShadow is page aligned and indexed by the low byte of an APU register,
 ; so a device's entries are found from its NRx2 address (5 apart per device).
 ; Volume: last NRx2 (NR32 for the wave). Key-on: set to 1 when the device is

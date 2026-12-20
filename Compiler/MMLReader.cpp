@@ -730,6 +730,7 @@ void Reader::note(Cursor& c,State& s,Code& out,int pitch,bool rest) {
         while (s.history.size()>static_cast<std::size_t>(s.delayDistance)) s.history.pop_front();
         const int delayed=s.history.empty()?pitch:s.history.front();
         if (s.delayVolume<0) op(out,0x73);
+        else if (s.registerEnvelope>=0) emit(out,0xFB,(s.delayVolume<<4)|(s.registerEnvelope&15));
         else emit(out,0xEF,s.delayVolume);
         emitNote(out,s,delayed,echo);
         if (s.delayVolume>=0) {
@@ -794,6 +795,7 @@ void Reader::atCommand(Cursor& c,State& s,Code& out,bool controlsOnly) {
         const auto which=std::string("vfnt").find(kind);
         if (which==std::string::npos) at.error("Unknown @ command.");
         const int type=static_cast<int>(which);
+        if (type==0) s.registerEnvelope=-1;
         const int command=0x77+2*type;
         if (c.eat('*')) { op(out,command+1); return; }
         const int id=c.range(0,65535,"Envelope number")+envOffsets[type];
@@ -836,7 +838,6 @@ void Reader::sequence(Cursor& c,State& s,Code& out,bool controlsOnly) {
             if (s.device==2) at.error("The GB wave channel has no hardware volume envelope.");
             c.eat('=');
             const int value=c.range(0,255,"Envelope register value",2);
-            s.volume=value>>4;
             s.registerEnvelope=value;
             emit(out,0xFB,value);
             continue;
@@ -1201,7 +1202,7 @@ int Reader::prepareStart(std::map<std::pair<int,int>,Code>& tracks,std::map<std:
         std::map<int,Item> slots;
         std::map<int,Item> writes;
         int key=0,volume=volumeMax,hEnv=0;
-        bool keySeen=false,volumeSeen=false,hEnvSeen=false,registerEnv=false;
+        bool keySeen=false,volumeSeen=false,hEnvSeen=false;
         long long keySeq=0,volumeSeq=0;
         int partialPitch=-2,partialLength=0;
         const auto global=[&](std::optional<Global>& best,const Sim& s,Item item) {
@@ -1225,7 +1226,10 @@ int Reader::prepareStart(std::map<std::pair<int,int>,Code>& tracks,std::map<std:
             case 0x70: case 0xEE: case 0xF0: case 0xF1: case 0xF2: case 0xF9:
                 slots[cmd]=instruction(*state.code,state.pc,state.seq); break;
             case 0x74: case 0xFC: slots[0x74]=instruction(*state.code,state.pc,state.seq); break;
-            case 0x77: case 0x78: case 0x79: case 0x7A: case 0x7B: case 0x7C: case 0x7D: case 0x7E:
+            case 0x77: case 0x78:
+                slots.erase(0xFB);
+                [[fallthrough]];
+            case 0x79: case 0x7A: case 0x7B: case 0x7C: case 0x7D: case 0x7E:
                 slots[0x77+((cmd-0x77)&~1)]=instruction(*state.code,state.pc,state.seq); break;
             case 0xF4: case 0xF5: slots[0xF4]=instruction(*state.code,state.pc,state.seq); break;
             case 0x71: key=static_cast<std::int8_t>(key+arg()); keySeen=true; keySeq=state.seq; break;
@@ -1234,10 +1238,12 @@ int Reader::prepareStart(std::map<std::pair<int,int>,Code>& tracks,std::map<std:
                 const int value=arg();
                 if (value<16) volume=value;
                 else volume=std::clamp(volume+(value<0x20?value&15:static_cast<std::int8_t>(value)),0,volumeMax);
-                registerEnv=false; volumeSeen=true; volumeSeq=state.seq; break;
+                slots.erase(0xFB); volumeSeen=true; volumeSeq=state.seq; break;
             }
-            case 0xF3: hEnv=arg()&15; registerEnv=false; hEnvSeen=true; volumeSeq=state.seq; break;
-            case 0xFB: hEnv=arg()&15; volume=arg()>>4; registerEnv=true; volumeSeq=state.seq; break;
+            case 0xF3: hEnv=arg()&15; slots.erase(0xFB); hEnvSeen=true; volumeSeq=state.seq; break;
+            case 0xFB:
+                slots.erase(0x77);
+                slots[cmd]=instruction(*state.code,state.pc,state.seq); break;
             case 0xF7: writes[bytes.at(state.pc+1)|bytes.at(state.pc+2)<<8]=instruction(*state.code,state.pc,state.seq); break;
             case 0x75: global(tempo,state,instruction(*state.code,state.pc,state.seq)); break;
             case 0xFA: global(master,state,instruction(*state.code,state.pc,state.seq)); break;
@@ -1261,11 +1267,8 @@ int Reader::prepareStart(std::map<std::pair<int,int>,Code>& tracks,std::map<std:
         for (auto& [slot,item]:slots) state.push_back(std::move(item));
         for (auto& [address,item]:writes) state.push_back(std::move(item));
         if (keySeen) state.push_back({keySeq,{0x72,static_cast<Byte>(key)}});
-        if (registerEnv) state.push_back({volumeSeq,{0xFB,static_cast<Byte>(volume<<4|hEnv)}});
-        else {
-            if (hEnvSeen) state.push_back({volumeSeq,{0xF3,static_cast<Byte>(hEnv)}});
-            if (volumeSeen) state.push_back({volumeSeq,{0xEF,static_cast<Byte>(volume)}});
-        }
+        if (hEnvSeen) state.push_back({volumeSeq,{0xF3,static_cast<Byte>(hEnv)}});
+        if (volumeSeen) state.push_back({volumeSeq,{0xEF,static_cast<Byte>(volume)}});
         std::stable_sort(state.begin(),state.end(),[](const Item& a,const Item& b) { return a.seq<b.seq; });
         for (const auto& item:state) put(item);
         // A note the start cuts sounds again for its remaining length.

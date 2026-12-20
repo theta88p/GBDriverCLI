@@ -88,7 +88,8 @@ Music0 {
 | `@d-2`, `@fs1` | Detune (−128 to 127) and period envelope shift (0–7). Unavailable on noise. |
 | `s0,12,2,1`, `s*` | Software period sweep on CH1–3. Specify start, end, delay and speed (±1–7). `s*` stops it. |
 | `hs2,0,3`, `hs*` | CH1 hardware sweep. Set pace (0–7), direction (0 down, 1 up), and shift (0–7). `hs*` disables it. |
-| `he1,0`, `he*`, `vr$F1` | Pulse and noise hardware envelope. Set pace (0–7) and direction (0 decrease, 1 increase), disable it, or supply the packed volume and envelope byte. |
+| `he1,0`, `he*` | Pulse and noise hardware envelope. Set pace (0–7) and direction (0 decrease, 1 increase), or disable it with `he*`. |
+| `vr$A4` | On a track, cancel `@v` and write the packed volume and hardware envelope directly. Both `@v1` and `@v*` restore the previous `v` and `he` settings. Changing `v` or `he` also ends the override. Inside `@E`, track volume still scales `vr` entries. |
 | `nr$35` | Set the CH4 noise register directly. |
 | `pd2,6,16`, `pd*` | Pseudo-delay. Set distance, volume and length denominator, or turn it off. |
 | `@M0 { c4 d4 v8 }`, `@m0`, `@m*` | Define a note map, select it, or disable it. Use one entry per line. Here C4 becomes D4 at volume 8. |

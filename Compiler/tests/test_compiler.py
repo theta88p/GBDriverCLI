@@ -959,9 +959,9 @@ class CompilerTests(unittest.TestCase):
         data=self.binary(source)
         self.assertIn(bytes([0xFB,0xF1,0x80+48,24,0xF8]),long_form(track(data)[0]))
         self.assertIn(bytes([0xFB,0xA2,0x80+57,24]),data)
-        # Relative volume and pseudo-delay restoration use the register's high nibble.
-        code,_=track(self.binary('Music0 {Track0,0 vr$A1 v+2 c pd1,4,16 d}'))
-        self.assertEqual(code[-3:],bytes([0xEF,12,0x7F]))
+        # Relative volume uses the track level saved before vr.
+        code,_=track(self.binary('Music0 {Track0,0 v7 vr$A1 v+2 c pd1,4,16 d}'))
+        self.assertEqual(code[-3:],bytes([0xEF,9,0x7F]))
         code,_=track(self.binary('Music0 {Track0,0 vr$09 pd1,4,16 a}'))
         self.assertEqual(code[-3:],bytes([0xFB,9,0x7F]))
         code,_=track(self.binary('Music0 {Track0,0 vr$09 v+0 pd1,4,16 a}'))
@@ -995,18 +995,18 @@ class CompilerTests(unittest.TestCase):
                         f=player.run(0,16)
                         self.assertTrue(all(x['error']==0 for x in f))
                         self.assertEqual([x['regs'][register] for x in f],
-                                         [0xF1]*2+[0xA9]*4+[9]*4+[8]*2+[0xC2]*2+[0xC0]*2)
-                        self.assertEqual([i for i,x in enumerate(f) if x['envelope_writes']], [0,2,4,6,12,14])
-                        self.assertEqual([i for i,x in enumerate(f) if (device,1) in x['writes']], [0,2,4,6,12,14])
+                                         [0xF1]*2+[0xA9]*4+[9]*4+[8]*2+[0xC2]*2+[8]*2)
+                        self.assertEqual([i for i,x in enumerate(f) if x['envelope_writes']], [0,2,4,6,12])
+                        self.assertEqual([i for i,x in enumerate(f) if (device,1) in x['writes']], [0,2,4,6,12])
                     finally:
                         player.close()
-        source='@E0 {8 he2,0 F0} Music0 {Track0,0 @v0 vr$F1 a%2 vr$A9 &a%2 @v* &a%2}'
+        source='@E0 {| 6 | vr$52 F0} Music0 {Track0,0 v10 @v0 a%2 vr$A4 c%2 vr$A9 d%2 @v0 a%2 vr$A4 c%2 @v* d%2}'
         self.run_cli(source,['-g','-o',str(output)])
         player=Player('track-register')
         try:
-            f=player.run(0,6)
-            self.assertEqual([x['regs'][2] for x in f],[0x82]*2+[0x52]*2+[0xA9]*2)
-            self.assertEqual([i for i,x in enumerate(f) if x['envelope_writes']], [0,2,4])
+            f=player.run(0,12)
+            self.assertEqual([x['regs'][2] for x in f],
+                             [0x40]*2+[0xA4]*2+[0xA9]*2+[0x40]*2+[0xA4]*2+[0xA0]*2)
         finally:
             player.close()
         self.run_cli('Music0 {Track0,0 vr$09 u4 a%8}', ['-g','-o',str(output)])

@@ -729,9 +729,19 @@ GetVolumeMax:
     ret z
     ld a, 15
     ret
-SetVolume:
+RestoreTrackVolume:
+    tr_get tRegisterEnv
+    and a
+    ret z
     xor a
     tr_set tRegisterEnv
+    tr_get tSavedVolume
+    tr_set tVolume
+    tr_get tSavedHEnv
+    tr_set tHEnv
+    ret
+SetVolume:
+    call RestoreTrackVolume
     read_seq
     ld l, a
     tr_get tVolumeMax
@@ -778,8 +788,7 @@ SetHSweep:
     tr_set tHSwp
     jp ContinueSequence
 SetHEnv:
-    xor a
-    tr_set tRegisterEnv
+    call RestoreTrackVolume
     read_seq
     and $0F
     tr_set tHEnv
@@ -788,6 +797,16 @@ SetRegisterEnvelope:
     tr_get tDevice
     cp DEV_WAVE
     jp z, BadValue
+    tr_get tRegisterEnv
+    and a
+    jr nz, .replace
+    tr_get tVolume
+    tr_set tSavedVolume
+    tr_get tHEnv
+    tr_set tSavedHEnv
+    xor a
+    tr_set tVEnv + eOn
+.replace:
     read_seq
     ld l, a
     and $0F
@@ -1022,6 +1041,7 @@ CallSequence:
     jp ContinueSequence
 
 SetVEnv:
+    call RestoreTrackVolume
     ld a, tVEnv
     jr SetEnvelope
 SetFEnv:
@@ -1090,6 +1110,7 @@ SetEnvelope:
     ld [hl], a
     jp ContinueSequence
 ClearVEnv:
+    call RestoreTrackVolume
     ld a, tVEnv
     jr ClearEnvelope
 ClearFEnv:

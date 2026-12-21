@@ -37,7 +37,8 @@ ASSERT wDriverStateEnd <= wTracks + TRACK_SIZE
 ; Scratch state of the running drv_main: HRAM for the shorter, faster ldh.
 SECTION "Driver HRAM", HRAM
 hDriverHram:
-hTicks: ds 1
+hTicks: ds 1 ; ticks consumed by this pass
+hRemaining: ds 1 ; ticks left after this pass
 hAdvanceEnv: ds 1
 hTrigger:: ds 1
 hDevice:: ds 1
@@ -335,8 +336,16 @@ drv_main::
     ld [hl], a
     ld a, e
     adc 0
-    ldh [hTicks], a
 .pass:
+    ; Stop at the earliest sequence or gate event across all tracks.
+    ; Only event boundaries need another ownership and APU pass.
+    ld b, a
+    cp 2
+    call nc, LimitTicks
+    sub b
+    ldh [hRemaining], a
+    ld a, b
+    ldh [hTicks], a
     ld a, $FF
     ld hl, wNewOwner
     REPT 4
@@ -393,25 +402,60 @@ drv_main::
     jr .track
 .output:
     call WriteAPU
-    ldh a, [hTicks]
+    ldh a, [hRemaining]
     and a
-    ret z
-    dec a
-    ldh [hTicks], a
     ret z
     jp .pass
 
-TickTrack:
-    tr_get tLength
+; A = available ticks (preserved), B = batch size. A nonzero gate
+; counter never exceeds the remaining note length.
+LimitTicks:
+    ld c, a
+    ldh a, [hTrackCount]
     and a
-    jr z, LoadSequence
-    dec a
+    jr z, .done
+    ld e, a
+    ld h, HIGH(wTracks)
+.scan:
+    ld l, tActive
+    ld a, [hl]
+    and a
+    jr z, .next
+    ld l, tGateCtr
+    ld a, [hl]
+    and a
+    jr nz, .limit
+    ld l, tLength
+    ld a, [hl]
+    and a
+    jr z, .first          ; initial sequence load consumes one tick
+.limit:
+    cp b
+    jr nc, .next
+    ld b, a
+    cp 1
+    jr z, .done
+.next:
+    inc h
+    dec e
+    jr nz, .scan
+.done:
+    ld a, c
+    ret
+.first:
+    ld b, 1
+    jr .done
+
+TickTrack:
+    ld b, a
+    tr_get tLength
+    sub b
+    jr c, LoadSequence
     tr_set tLength
     jr z, LoadSequence
     tr_get tGateCtr
-    and a
-    ret z
-    dec a
+    sub b
+    ret c                   ; gate already off
     tr_set tGateCtr
     ret nz
     tr_word tPtr
@@ -1412,9 +1456,9 @@ UpdateTrack:
     ; Before the last tick of the frame only key-on and key-off are output;
     ; other changes wait for the last pass, which computes the same values.
     ; Envelopes and sweeps advance once a frame, at the track's first update.
-    ldh a, [hTicks]
-    cp 2
-    jr nc, .early
+    ldh a, [hRemaining]
+    and a
+    jr nz, .early
     ld e, tClock
     ld a, [de]
     and a

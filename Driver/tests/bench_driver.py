@@ -175,6 +175,11 @@ def bench_test_rom(results, args):
     try:
         for song, frames, label in TEST_SONGS:
             measure(results, f"test {song}: {label}", bench, song, frames)
+        # Exclude setup and stay inside the first 255-tick note.
+        for ticks in (2, 3):
+            bench.run(20, 1)
+            bench.p.memory[bench.sym["wTempo"] + 2] = ticks
+            measure(results, f"test 20: 8 sustained tracks, {ticks} ticks", bench, None, 80)
     finally:
         bench.close()
 

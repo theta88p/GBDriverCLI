@@ -28,6 +28,7 @@ class Player:
                        window="null", sound_emulated=True, cgb=cgb)
         self.p.set_emulation_speed(0)
         self.frames = []
+        self.tempo_after_first = None
         self.pending = None
         self.writes = []
         self.wave_events = []
@@ -53,6 +54,9 @@ class Player:
         return self.p.memory[self.sym[name]]
 
     def begin(self, _):
+        if len(self.frames) == 1 and self.tempo_after_first is not None:
+            addr = self.sym["wTempo"]
+            self.p.memory[addr:addr+3] = list(self.tempo_after_first.to_bytes(3, "little"))
         self.start_timer = self.p.memory[0xFF05]
         self.writes = []
         self.wave_events = []
@@ -97,7 +101,8 @@ class Player:
         cost = ((m[0xFF05] - self.start_timer) & 255) * 1024 + 1024
         self.costs.append(cost)
 
-    def run(self, song, count):
+    def run(self, song, count, tempo_after_first=None):
+        self.tempo_after_first = tempo_after_first
         self.pending = song
         self.frames.clear()
         for _ in range(count * 5 + 100):
@@ -217,6 +222,14 @@ def run_suite(cgb):
         check("proportional Q gate, reused and recomputed after a gate change",lambda: eq(
             [x["tracks"][0][10] for x in f],
             [15]*4+[0]*4 + [15]*4+[0]*4 + [15]*7+[0] + [15]*4+[0]*4))
+        # Compare 3.5 ticks/frame with the same sequence at one tick/frame.
+        def gate_state(frame):
+            track = frame["tracks"][0]
+            return track[4], track[5], track[10]
+
+        fast = player.run(25, 9, tempo_after_first=0x038000)
+        check("batched ticks cross Q gates and note boundaries", lambda: eq(
+            [gate_state(x) for x in fast], [gate_state(f[i * 7 // 2]) for i in range(9)]))
         f = player.run(26, 8)
         check("hardware sweep is not overwritten each frame",lambda: (
             eq(f[0]["regs"][0]&0x7F,0x19),eq([w for x in f[1:] for w in x["writes"] if w[0]==0],[])))

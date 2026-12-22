@@ -1427,6 +1427,32 @@ class CompilerTests(unittest.TestCase):
         title=output.read_bytes()[0x10:0x30]
         self.assertEqual(title,('a'+'あ'*15).encode('cp932')+b'\0')
 
+    def test_source_numbers_up_to_int_max(self):
+        # Source numbers never reach the output, so large ones compile to the same data.
+        source=('@E%d {15 F2 | 10 F0 | 0}\n@M%d {c4 d4}\n\\%d {c}\n'
+                'Music0 {Track0,0 @v%d c \\%d @p%d} Music%d {Track0,0 @m%d c}')
+        big=2147483647
+        self.assertEqual(self.binary(source%((big,)*8)),self.binary(source%((1,)*8)))
+        for kind in 'VFNT':
+            device=3 if kind=='N' else 0
+            text='#Offset%s %d\n@E%d {1 F2 | 0}\nMusic0 {Track0,%d @%s%d c}'
+            low=kind.lower()
+            with self.subTest(offset=kind):
+                expected=self.binary(text%(kind,0,1,device,low,1))
+                self.assertEqual(self.binary(text%(kind,big,big,device,low,0)),expected)
+                self.assertEqual(self.binary(text%(kind,-big+1,1,device,low,big)),expected)
+        for bad in ['Music2147483648 {Track0,0 c}','Music0 {Track0,0 @p2147483648}',
+                    f'#OffsetV 1\n@E1 {{15 F2 | 0}}\nMusic0 {{Track0,0 @v{big} c}}']:
+            with self.subTest(source=bad):
+                self.assertIn('too large',self.run_cli(bad,success=False).stderr)
+        text=f'Music0 {{Track0,0 c}} Music{big} {{Track0,0 l1 c d}}'
+        p=self.run_cli(text,['--start',f'{big}:2','-r','-o',str(self.output)])
+        self.assertIn(f'Start: Music{big} ',p.stdout)
+        for value in ['2147483648:1','9999999999:1']:
+            with self.subTest(start=value):
+                p=self.run_cli(text,['--start',value,'-r','-o',str(self.output)],success=False)
+                self.assertIn('0..2147483647',p.stderr)
+
     def test_gbs_song_count_limit(self):
         output=self.folder/'many.gbs'
         source='\n'.join(f'Music{i} {{Track0,0 a}}' for i in range(255))

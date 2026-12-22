@@ -462,13 +462,13 @@ void Reader::readDefinitions(Cursor& c) {
             else if (name=="artist") result.artist=c.quoted();
             else if (name=="copyright") result.copyright=c.quoted();
             else if (name=="timebase") timebase=c.range(1,65535,"Timebase");
-            else if (name=="offsetv") envOffsets[0]=c.range(-65535,65535,"Envelope offset");
-            else if (name=="offsetf") envOffsets[1]=c.range(-65535,65535,"Envelope offset");
-            else if (name=="offsetn") envOffsets[2]=c.range(-65535,65535,"Envelope offset");
-            else if (name=="offsett") envOffsets[3]=c.range(-65535,65535,"Envelope offset");
+            else if (name=="offsetv") envOffsets[0]=c.range(-maxId,maxId,"Envelope offset");
+            else if (name=="offsetf") envOffsets[1]=c.range(-maxId,maxId,"Envelope offset");
+            else if (name=="offsetn") envOffsets[2]=c.range(-maxId,maxId,"Envelope offset");
+            else if (name=="offsett") envOffsets[3]=c.range(-maxId,maxId,"Envelope offset");
             else at.error("Unsupported GB setting #"+name+".");
         } else if (c.word("music")) {
-            const int id=c.range(0,65535,"Music number");
+            const int id=c.range(0,maxId,"Music number");
             if (songs.contains(id)) at.error("Duplicate Music number.");
             readSong(id,c.block(),at);
         } else if (c.eat('$')) {
@@ -476,7 +476,7 @@ void Reader::readDefinitions(Cursor& c) {
             if (macros.contains(name)) at.error("Duplicate macro $"+name+".");
             macros.emplace(name,c.block());
         } else if (c.eat('\\')) {
-            const int id=c.range(0,65535,"Subroutine number");
+            const int id=c.range(0,maxId,"Subroutine number");
             if (subDefs.contains(id)) at.error("Duplicate subroutine.");
             subDefs.emplace(id,c.block());
             subTimebases.emplace(id,timebase);
@@ -486,11 +486,11 @@ void Reader::readDefinitions(Cursor& c) {
                 if (waves.contains(id)) at.error("Duplicate wave.");
                 readWave(id,c.block());
             } else if (c.word("e")) {
-                const int id=c.range(0,65535,"Envelope number");
+                const int id=c.range(0,maxId,"Envelope number");
                 if (envelopes.contains(id)) at.error("Duplicate envelope.");
                 readEnvelope(id,c.block());
             } else if (c.word("m")) {
-                const int id=c.range(0,65535,"Note map number");
+                const int id=c.range(0,maxId,"Note map number");
                 if (noteMaps.contains(id)) at.error("Duplicate note map.");
                 readMap(id,c.block());
             } else at.error("Unsupported GB definition. Use @E, @W, or @M.");
@@ -815,12 +815,12 @@ void Reader::atCommand(Cursor& c,State& s,Code& out,bool controlsOnly) {
         if (s.device==3) at.error("Noise has no detune; use @n instead.");
         emit(out,0xF1,c.range(-128,127,"Detune"));
     } else if (c.word("p")) {
-        op(out,0x76); reference(out,RefKind::Song,c.range(0,65535,"Music number"),at);
+        op(out,0x76); reference(out,RefKind::Song,c.range(0,maxId,"Music number"),at);
     } else if (c.word("m")) {
         if (controlsOnly) at.error("A note-map entry cannot select another note map.");
         if (c.eat('*')) s.map=-1;
         else {
-            s.map=c.range(0,65535,"Note map number");
+            s.map=c.range(0,maxId,"Note map number");
             if (!noteMaps.contains(s.map)) at.error("Undefined note map.");
         }
     } else {
@@ -831,7 +831,9 @@ void Reader::atCommand(Cursor& c,State& s,Code& out,bool controlsOnly) {
         if (type==0) s.registerEnvelope=-1;
         const int command=0x77+2*type;
         if (c.eat('*')) { op(out,command+1); return; }
-        const int id=c.range(0,65535,"Envelope number")+envOffsets[type];
+        const auto shifted=static_cast<std::int64_t>(c.range(0,maxId,"Envelope number"))+envOffsets[type];
+        if (shifted>maxId) at.error("Envelope number plus its #Offset is too large.");
+        const int id=static_cast<int>(shifted);
         const int delay=c.eat(',')?c.range(0,255,"Envelope delay"):0;
         validateEnvelope(id,type,s.device,at);
         op(out,command); reference(out,RefKind::Envelope,id,at); op(out,delay);
@@ -973,7 +975,7 @@ void Reader::sequence(Cursor& c,State& s,Code& out,bool controlsOnly) {
             op(out,0x6F);
         } else if (cmd=='\\') {
             if (controlsOnly) at.error("Subroutine calls are not allowed in a note map.");
-            const int id=c.range(0,65535,"Subroutine number");
+            const int id=c.range(0,maxId,"Subroutine number");
             // The subroutine takes l as the driver default length: whole ticks.
             const Ticks value=s.rawLength?Ticks(s.length):Ticks(timebase,s.length);
             const long long nearest=timed(at,[&] { return (value+Ticks(1,2)).floor(); });

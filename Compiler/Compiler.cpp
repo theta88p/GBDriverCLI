@@ -34,19 +34,19 @@ bool samePath(const std::filesystem::path& a,const std::filesystem::path& b) {
     return std::filesystem::exists(b) && std::filesystem::equivalent(a,b,error);
 }
 int startNumber(const std::wstring& text,int low,int high) {
-    if (text.empty() || text.size()>7 || !std::all_of(text.begin(),text.end(),[](wchar_t c){return c>=L'0' && c<=L'9';}))
+    if (text.empty() || text.size()>10 || !std::all_of(text.begin(),text.end(),[](wchar_t c){return c>=L'0' && c<=L'9';}))
         throw std::runtime_error("--start expects [<music>:]<bar>, for example 17 or 2:17.");
-    const int value=std::stoi(text);
+    const long long value=std::stoll(text);
     if (value<low || value>high)
         throw std::runtime_error("--start value must be "+std::to_string(low)+".."+std::to_string(high)+".");
-    return value;
+    return static_cast<int>(value);
 }
 gb::StartOption startOption(const std::wstring& text) {
     gb::StartOption start;
     const auto colon=text.find(L':');
     if (colon!=std::wstring::npos) {
         start.hasMusic=true;
-        start.music=startNumber(text.substr(0,colon),0,65535);
+        start.music=startNumber(text.substr(0,colon),0,gb::maxId);
     }
     start.bar=startNumber(colon==std::wstring::npos?text:text.substr(colon+1),1,1000000);
     return start;

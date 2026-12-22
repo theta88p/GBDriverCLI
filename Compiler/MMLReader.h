@@ -11,6 +11,9 @@ namespace gb {
 // first bank. Bank numbers are 8-bit, so with bank 0 for the code there are
 // at most 255 music banks (a 4 MiB ROM).
 inline constexpr std::size_t musicBankSize=0x4000, maxMusicBanks=255;
+// Highest song, subroutine, envelope, and note map number in the source. These
+// numbers never reach the output, so only the type limits them.
+inline constexpr int maxId=2147483647;
 struct MusicImage {
     // Linear image: offset n is bank n / 16384, address $4000 + n % 16384.
     std::vector<std::uint8_t> data;

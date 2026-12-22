@@ -40,7 +40,7 @@ Music0 {
 }
 ```
 
-Both tracks repeat one bar at 120 BPM. `MusicN` defines a song (0–65535). By default, songs appear in ascending numerical order. In `TrackN,D`, N is the track number (0–7) and D selects the sound channel.
+Both tracks repeat one bar at 120 BPM. `MusicN` defines a song (0–2147483647). A file can contain up to 255 songs. By default, songs appear in ascending numerical order. In `TrackN,D`, N is the track number (0–7) and D selects the sound channel.
 
 | D | Channel | Tone `@n` | Volume `vn` |
 |---|---|---|---|

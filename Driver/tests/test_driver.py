@@ -230,6 +230,15 @@ def run_suite(cgb):
         fast = player.run(25, 9, tempo_after_first=0x038000)
         check("batched ticks cross Q gates and note boundaries", lambda: eq(
             [gate_state(x) for x in fast], [gate_state(f[i * 7 // 2]) for i in range(9)]))
+        f = player.run(49, 7)
+        triggers = [[w for w in x["writes"] if w[0]==0] for x in f]
+        check("only the state after a frame's last tick is output", lambda: (
+            eq([note(x) for x in f], [48,50,53,55,60,64,None]),
+            eq([x["tracks"][0][10] for x in f][:6], [15,0,15,15,15,15]),
+            eq([t[-1][1] if t else None for t in triggers][2:6], [1,0,1,1]),
+            eq([t for t in triggers[1] if t[1]], []),
+            eq([len(t)<=1 for t in triggers], [True]*7),
+            eq(f[6]["owners"][0], 255), eq(f[-1]["error"], 0)))
         f = player.run(26, 8)
         check("hardware sweep is not overwritten each frame",lambda: (
             eq(f[0]["regs"][0]&0x7F,0x19),eq([w for x in f[1:] for w in x["writes"] if w[0]==0],[])))

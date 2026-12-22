@@ -2,7 +2,7 @@
 SECTION "Test music", ROMX[MUSIC_START], BANK[1]
 MusicData::
     db "GBD", GBD_VERSION
-    db 49, 2
+    db 50, 2
     far TestWaves
     far BasicSong
     far TimingSong
@@ -53,6 +53,7 @@ MusicData::
     far BadHardwareReleaseSong
     far BadWaveRegisterSong
     far KeyReleaseSong
+    far SubFrameSong
 BasicSong:
     db 0, 0
     far Basic0
@@ -594,3 +595,17 @@ BadWaveRegisterSong:
     db 10, $FF
 BadWaveRegisterTrack:
     db CMD_REGISTER_ENV, $F1, 57, CMD_END
+
+; Three ticks per frame from the second frame on.
+SubFrameSong:
+    db 0, DEV_PULSE1
+    far SubFrameTrack
+    db 10, $FF
+SubFrameTrack:
+    db CMD_TEMPO, 0, 0, 3, $80+48, 1
+    db $80+50, 1, $EC, 2                        ; ends before the frame does: silent
+    db $EC, 1, $80+52, 1, CMD_SLUR, $80+53, 1   ; the slur keeps the key-on
+    db $EC, 1, CMD_SLUR, $80+55, 2              ; no key-on after the rest
+    db $80+57, 1, $80+58, 1, $80+60, 1          ; one trigger
+    db $80+62, 1, CMD_SLUR, $EC, 1, $80+64, 1   ; the slur ends with the rest
+    db $80+65, 1, CMD_END

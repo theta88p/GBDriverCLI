@@ -158,12 +158,10 @@ DEF tEnvCache EQU tForeverBank + 1
 ; Nonzero when the last UpdateTrack result repeats while no sequence byte is
 ; read, no key-on/off happens and no envelope entry ends (no running sweep).
 DEF tStatic EQU tEnvCache + 4
-; Nonzero when this pass took the static path: the device writes would repeat.
+; Nonzero when this frame took the static path: the device writes would repeat.
 DEF tQuiet EQU tStatic + 1
-; Nonzero when a key-on/off before the last tick already clocked this frame.
-DEF tClock EQU tQuiet + 1
 ; NR51 bits of tPan for this track's device.
-DEF tPanMask EQU tClock + 1
+DEF tPanMask EQU tQuiet + 1
 ; Note + signed transpose of the last note read, signed 8-bit and not clamped:
 ; the note envelope is added in 8 bits and the sum is clamped to 0..107.
 DEF tBaseNote EQU tPanMask + 1

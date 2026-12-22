@@ -37,9 +37,8 @@ ASSERT wDriverStateEnd <= wTracks + TRACK_SIZE
 ; Scratch state of the running drv_main: HRAM for the shorter, faster ldh.
 SECTION "Driver HRAM", HRAM
 hDriverHram:
-hTicks: ds 1 ; ticks consumed by this pass
-hRemaining: ds 1 ; ticks left after this pass
-hAdvanceEnv: ds 1
+hTicks: ds 1 ; ticks to play this frame
+hRemaining: ds 1 ; ticks the current track has left (AdvanceTrack)
 hTrigger:: ds 1
 hDevice:: ds 1
 hOutputPan: ds 1
@@ -336,15 +335,6 @@ drv_main::
     ld [hl], a
     ld a, e
     adc 0
-.pass:
-    ; Stop at the earliest sequence or gate event across all tracks.
-    ; Only event boundaries need another ownership and APU pass.
-    ld b, a
-    cp 2
-    call nc, LimitTicks
-    sub b
-    ldh [hRemaining], a
-    ld a, b
     ldh [hTicks], a
     ld a, $FF
     ld hl, wNewOwner
@@ -366,7 +356,7 @@ drv_main::
     tr_set tFlags
     ldh a, [hTicks]
     and a
-    call nz, TickTrack
+    call nz, AdvanceTrack
     ldh a, [hPendingSong]
     cp $FF
     jp nz, RequestPending
@@ -375,7 +365,7 @@ drv_main::
     jr z, .next
     call UpdateTrack
     ; Each device goes to the lowest numbered audible track. Tracks run in
-    ; ascending order, so the first claim of the pass wins.
+    ; ascending order, so the first claim wins.
     tr_get tActive
     and a
     jr z, .next
@@ -401,51 +391,65 @@ drv_main::
     inc d                   ; next record page
     jr .track
 .output:
-    call WriteAPU
-    ldh a, [hRemaining]
-    and a
-    ret z
-    jp .pass
+    jp WriteAPU
 
-; A = available ticks (preserved), B = batch size. A nonzero gate
-; counter never exceeds the remaining note length.
-LimitTicks:
-    ld c, a
-    ldh a, [hTrackCount]
-    and a
-    jr z, .done
-    ld e, a
-    ld h, HIGH(wTracks)
-.scan:
-    ld l, tActive
-    ld a, [hl]
-    and a
-    jr z, .next
-    ld l, tGateCtr
-    ld a, [hl]
+; Play A = 1..4 ticks of a track, stopping at each of its own note and gate
+; events. Only the state after the last tick is output: a note that ends within
+; the frame is not heard, but its length and commands still count.
+AdvanceTrack:
+    cp 2
+    jr c, TickTrack
+.step:
+    ldh [hRemaining], a
+    ld b, a
+    ; B = ticks up to the next event. A nonzero gate counter never exceeds
+    ; the remaining note length.
+    tr_get tGateCtr
     and a
     jr nz, .limit
-    ld l, tLength
-    ld a, [hl]
+    tr_get tLength
     and a
-    jr z, .first          ; initial sequence load consumes one tick
+    jr nz, .limit
+    inc a                   ; the initial sequence load consumes one tick
 .limit:
     cp b
-    jr nc, .next
+    jr nc, .batch
     ld b, a
-    cp 1
-    jr z, .done
-.next:
-    inc h
-    dec e
-    jr nz, .scan
-.done:
-    ld a, c
+.batch:
+    ldh a, [hRemaining]
+    sub b
+    ldh [hRemaining], a
+    ld a, b
+    call TickTrack
+    ldh a, [hRemaining]
+    and a
+    jr z, .merge
+    ldh a, [hPendingSong]
+    inc a
+    ret nz                  ; a song request ends the frame
+    tr_get tActive
+    and a
+    ret z
+    tr_get tFlags
+    and 7                   ; a slur lasts for one event; keep key-on/off
+    tr_set tFlags
+    ldh a, [hRemaining]
+    jr .step
+.merge:
+    ; The frame ends held or released: drop the opposite event, which an
+    ; earlier step may have left.
+    tr_get tFlags
+    bit 0, a
+    jr z, .released
+    and $FB                 ; held: no key-off
+    tr_set tFlags
     ret
-.first:
-    ld b, 1
-    jr .done
+.released:
+    and $FD                 ; released: no key-on
+    tr_set tFlags
+    ret
 
+; Play A ticks, at most up to the track's next event.
 TickTrack:
     ld b, a
     tr_get tLength
@@ -1242,9 +1246,6 @@ RunEnvelope:
     jr nz, .keyon
     bit 2, a
     jr nz, .keyoff
-    ldh a, [hAdvanceEnv]
-    and a
-    jr z, .get
     ld a, e
     add eCount
     ld c, a
@@ -1260,7 +1261,7 @@ RunEnvelope:
     ld c, a
     ld a, [bc]
     and a
-    jr z, .keyon            ; A table selected during a second-pass slur starts here.
+    jr z, .keyon            ; A table selected during a slur starts here.
     ld c, a
     xor a                   ; mode 0: the entry continues
     jr .entry
@@ -1407,10 +1408,7 @@ MACRO env_stored
     ld l, (\1) + ePos
     ld a, [hli]             ; ePos; HL = eCount
     and a
-    jr z, \2               ; selected this pass: starts at entry 1
-    ldh a, [hAdvanceEnv]
-    and a
-    jr z, .stored\@
+    jr z, \2               ; just selected: starts at entry 1
     ld a, [hl]
     and a
     jr z, .stored\@        ; zero duration holds the entry
@@ -1453,42 +1451,7 @@ MACRO uncount_env
 ENDM
 
 UpdateTrack:
-    ; Before the last tick of the frame only key-on and key-off are output;
-    ; other changes wait for the last pass, which computes the same values.
-    ; Envelopes and sweeps advance once a frame, at the track's first update.
-    ldh a, [hRemaining]
-    and a
-    jr nz, .early
-    ld e, tClock
-    ld a, [de]
-    and a
-    jr nz, .clockedEarly
-    inc a
-    jr .clocked
-.clockedEarly:
-    xor a
-    ld [de], a
-    jr .clocked
-.early:
-    tr_get tFlags
-    and 6
-    jr z, .defer
-    ld e, tClock
-    ld a, [de]
-    ld b, a
-    ld a, 1
-    ld [de], a
-    xor b                   ; 1 for the first clock of the frame
-    jr .clocked
-.defer:
-    tr_get tEnvTrigger
-    and 2
-    tr_set tEnvTrigger
-    ld a, 1
-    tr_set tQuiet
-    ret
-.clocked:
-    ldh [hAdvanceEnv], a
+    ; Runs once a frame, so envelopes and sweeps advance once a frame.
     ; A static track only counts its envelopes down: every output field keeps
     ; the value of the last full update.
     tr_get tStatic
@@ -1496,14 +1459,11 @@ UpdateTrack:
     jp z, .full
     tr_get tFlags
     and 6
-    jp nz, .full            ; key-on or key-off this tick
+    jp nz, .full            ; key-on or key-off this frame
     tr_get tEnvOff
     and a
     jr nz, .static          ; envelopes are not running
-    ldh a, [hAdvanceEnv]
-    and a
-    jr z, .static
-    ; One pass counts the running entries down. An entry that ends this
+    ; Count the running entries down. An entry that ends this
     ; frame needs the full update: the counts already taken are given back,
     ; as RunEnvelope counts every envelope there.
     ld h, d
@@ -1988,9 +1948,6 @@ InitSweep:
     tr_set tSweepCount
     ret
 AdvanceSweep:
-    ldh a, [hAdvanceEnv]
-    and a
-    ret z
     tr_get tFlags
     bit 1, a
     ret nz

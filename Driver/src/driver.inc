@@ -4,6 +4,7 @@ IF !DEF(GB_DRIVER_INC)
 DEF GB_DRIVER_INC EQU 1
 DEF MAX_TRACK EQU 8
 DEF MAX_LOOP EQU 3
+DEF MAX_TEMPO EQU 16 ; ticks per frame, exclusive; the compiler checks it too
 ; Each track record starts a 256-byte page, so D selects the track and a field
 ; is read with "ld e, field / ld a, [de]". Only the first TRACK_FIELDS bytes
 ; belong to the record; the driver keeps its own state after track 0's.

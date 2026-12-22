@@ -393,7 +393,7 @@ drv_main::
 .output:
     jp WriteAPU
 
-; Play A = 1..4 ticks of a track, stopping at each of its own note and gate
+; Play A = 1..MAX_TEMPO ticks of a track, stopping at each of its own note and gate
 ; events. Only the state after the last tick is output: a note that ends within
 ; the frame is not heard, but its length and commands still count.
 AdvanceTrack:
@@ -735,8 +735,8 @@ SetTempo:
     ld l, a
     read_seq
     ld h, a
-    read_seq                ; integer part: at most 3 extra ticks per frame
-    cp 4
+    read_seq                ; integer part: below MAX_TEMPO ticks per frame
+    cp MAX_TEMPO
     jp nc, BadValue
     and a
     jr nz, .store
@@ -1489,6 +1489,7 @@ FrameGate:
     adc [hl]
     tr_get tGateAhead + 2
     adc 0
+    jr c, .release          ; 256 ticks or more: past any note
     ld b, a
     tr_get tLength
     cp b
@@ -1499,7 +1500,8 @@ FrameGate:
     tr_set tGateCtr
     jp GateOff
 
-; Six-bit frame count times 8.16 ticks/frame fits in 24 bits (63 * <4).
+; Six-bit frame count times 8.16 ticks/frame, saturated to 24 bits: a length
+; is at most 255 ticks, so 256 ticks or more always reach the end of the note.
 CacheGateAhead:
     tr_get tGate
     add a
@@ -1511,6 +1513,7 @@ CacheGateAhead:
 .loop:
     add hl, hl
     rl e
+    jr c, .saturate
     sla c
     jr nc, .next
     ld a, [wTempo]
@@ -1521,10 +1524,16 @@ CacheGateAhead:
     ld h, a
     ld a, [wTempo + 2]
     adc e
+    jr c, .saturate
     ld e, a
 .next:
     dec b
     jr nz, .loop
+    jr .store
+.saturate:
+    ld hl, $FFFF
+    ld e, l
+.store:
     ld a, e
     tr_set tGateAhead + 2
     ld a, h

@@ -998,14 +998,14 @@ void Reader::sequence(Cursor& c,State& s,Code& out,bool controlsOnly) {
             } else { s.volume=c.range(0,maximum,"Volume"); emit(out,0xEF,s.volume); s.registerEnvelope=-1; }
         } else if (low=='t') {
             const int bpm=c.range(1,65535,"Tempo BPM");
-            // 8.16 fixed-point ticks/frame; the driver runs at most 4 ticks per frame.
+            // 8.16 fixed-point ticks/frame; below the driver's MAX_TEMPO of 16.
             // Frames per second are 4194304/70224, so ticks per frame are
             // bpm*timebase/240 * 70224/4194304; round it to the nearest step.
             const Ticks scale(65536LL*70224,240LL*4194304);
             const long long increment=timed(at,[&] {
                 return (static_cast<long long>(bpm)*timebase*scale+Ticks(1,2)).floor();
             });
-            if (increment<1 || increment>0x3FFFF) at.error("Tempo exceeds the driver's range of up to 4 ticks per frame for this #Timebase.");
+            if (increment<1 || increment>0xFFFFF) at.error("Tempo exceeds the driver's range of up to 16 ticks per frame for this #Timebase.");
             op(out,0x75); word(out,static_cast<int>(increment)); op(out,static_cast<int>(increment>>16));
         } else if (low=='p') emit(out,0xF9,c.range(0,3,"Panning"));
         else if (low=='s') {

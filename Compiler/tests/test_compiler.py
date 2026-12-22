@@ -777,7 +777,7 @@ class CompilerTests(unittest.TestCase):
         # u and q count frames, so their counters may exceed the ticks left.
         # Every track must still cross its note boundaries with track 0.
         notes='[4 c%5 d%7 e%3 f%11 g%24]'
-        for tempo in (300,500):
+        for tempo in (300,500,1200,2389):
             with self.subTest(tempo=tempo):
                 self.run_cli(f"""Music0 {{
                     Track0,0 t{tempo} {notes}
@@ -795,6 +795,42 @@ class CompilerTests(unittest.TestCase):
                     # Active, remaining length and note.
                     states=[(t[0],t[4],t[8]) for t in f['tracks'][:4]]
                     self.assertEqual(states,[states[0]]*4,i)
+
+    def test_tempo_limit(self):
+        # 16 ticks per frame is just below t2390 at #Timebase 96.
+        code,_=track(self.binary('Music0 { Track0,0 t2389 c }'))
+        self.assertEqual((code[0],code[3]),(0x75,15))
+        p=self.run_cli('Music0 { Track0,0 t2390 c }',success=False)
+        self.assertIn('16 ticks per frame',p.stderr)
+
+    def test_q_gate_look_ahead_does_not_wrap(self):
+        sys.path.insert(0,str(ROOT/'Driver/tests'))
+        from test_driver import Player
+        output=ROOT/'Driver/build/q-ahead.gb'
+        # q frames times ticks per frame passes 256 ticks for the longer q.
+        notes='[4 c%255 d%255]'
+        for tempo,short,long in ((1200,20,40),(2389,8,20),(2389,15,63)):
+            with self.subTest(tempo=tempo,short=short,long=long):
+                self.run_cli(f"""Music0 {{
+                    Track0,0 t{tempo} {notes}
+                    Track1,1 q{short} {notes}
+                    Track2,2 v3 q{long} {notes}
+                }}""",['-g','-o',str(output)])
+                player=Player('q-ahead')
+                try:
+                    frames=player.run(0,110)
+                finally:
+                    player.close()
+                self.assertTrue(all(f['error']==0 for f in frames))
+                notes_on=[f['tracks'][0][8] for f in frames]
+                starts=[0]+[i for i in range(1,len(frames)) if notes_on[i]!=notes_on[i-1]]
+                self.assertGreaterEqual(len(starts),4)
+                for start,end in zip(starts,starts[1:]):
+                    length=end-start
+                    for track_,q in ((1,short),(2,long)):
+                        on=max(1,length-q)
+                        actual=[bool(f['tracks'][track_][10]) for f in frames[start:end]]
+                        self.assertEqual(actual,[True]*on+[False]*(length-on),(track_,start))
 
     def test_wave_native_volume_levels(self):
         sys.path.insert(0,str(ROOT/'Driver/tests'))

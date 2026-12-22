@@ -200,12 +200,15 @@ def run_suite(cgb):
         for song,error,label in [(14,4,"unknown opcode"),(15,5,"stack underflow"),
                                  (16,5,"stack overflow"),
                                  (19,7,"invalid wave"),(21,3,"invalid descriptor"),(31,7,"zero note length"),
-                                 (254,2,"invalid song index"),(39,7,"wave volume above 3"),
+                                 (254,2,"invalid song index"),
                                  (44,7,"extended wave envelope"),
                                  (45,7,"extended pitch envelope"),(46,7,"zero extended release position"),
                                  (47,7,"wave hardware register command")]:
             f = player.run(song,2)
             check(label, lambda f=f,error=error: (eq(f[-1]["error"],error),eq(f[-1]["tracks"][0][0],0)))
+        f = player.run(39, 2)
+        check("wave volume above 3 is limited to 3",lambda: (
+            eq(f[-1]["error"],0),eq(f[-1]["tracks"][0][0],1),eq(f[-1]["tracks"][0][9:11],[3,3])))
         f = player.run(18, 3)
         check("song request opcode",lambda: (eq(f[-1]["owners"],[0,1,2,3]),eq(f[-1]["error"],0)))
         f = player.run(20, 4)

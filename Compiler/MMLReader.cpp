@@ -291,10 +291,13 @@ enum class RefKind { Envelope, Sub, Song, Local, Original };
 struct NoteLength {
     int value=4;
     bool raw=false;
-    auto operator<=>(const NoteLength&) const = default;
 };
-using SubKey=std::tuple<int,int,NoteLength>; // number, device, inherited l
-struct Ref { std::size_t pos=0; RefKind kind; int id=0; Location location; NoteLength inherited{}; };
+// Number, device and the caller's default length in ticks. Only the first one
+// compiled for a number is output (see Reader::subPlayed); the others only
+// check the commands for their device and tell their callers how long the call
+// is meant to take.
+using SubKey=std::tuple<int,int,int>;
+struct Ref { std::size_t pos=0; RefKind kind; int id=0; Location location; };
 struct Code {
     std::vector<Byte> bytes;
     std::vector<Ref> refs;
@@ -306,7 +309,8 @@ struct Code {
     // A subroutine's driver default length on return: devUnchanged when it
     // never sets one, devUnknown when it cannot be known.
     int exitDev=-2;
-    NoteLength exitLength;
+    std::optional<NoteLength> exitLength; // the l a subroutine leaves, if it sets one
+    bool usesDefault=false; // a subroutine relies on its caller's default length
 };
 // No note that a pass may round (see roundPass).
 constexpr std::size_t noNote=static_cast<std::size_t>(-1);
@@ -339,10 +343,14 @@ struct Loop {
     // devSet: the body has set the default length since '['; breakSet: by ':'.
     // depends: a short note relies on the default length at '['.
     bool devSet=false,breakSet=false,depends=false;
+    int startInherited=0,breakInherited=0; // State::inherited at '[' and ':'
 };
 struct State {
     int device=0,octave=4,length=4,volume=15,map=-1,sweepStart=0,grace=0,registerEnvelope=-1;
     bool rawLength=false,forever=false,pdelay=false;
+    // A subroutine without a v so far: its volume is the maximum of whichever
+    // channel plays it. The driver limits 15 to that.
+    bool maxVolume=false;
     int delayDistance=4,delayVolume=0,delayLength=16;
     // fraction: ideal minus played ticks, carried to the next note.
     // ticks: ticks played so far, loops and subroutine calls counted in full.
@@ -357,6 +365,11 @@ struct State {
     // and foreverDepends are Loop::devSet and Loop::depends for the L loop.
     int devLen=devUnknown,foreverDev=devUnknown;
     bool foreverSet=false,foreverDepends=false;
+    // inherited: in a subroutine, the caller's default length in ticks until
+    // an l replaces it, else 0. usesInherited: some length relies on it.
+    // plainDefault: the last duration was that length alone.
+    int inherited=0;
+    bool usesInherited=false,plainDefault=false;
     void setDev(int value) {
         devLen=value; foreverSet=true;
         for (auto& loop:loops) loop.devSet=true;
@@ -388,6 +401,7 @@ class Reader {
     std::map<int,Block> subDefs;
     std::map<int,int> subTimebases; // the last #Timebase before each subroutine
     std::map<SubKey,Code> subCodes;
+    std::map<int,SubKey> subPlayed; // the one code output per number
     std::set<std::pair<int,int>> subBuilding;
     std::map<std::string,Block> macros;
     std::map<int,std::map<int,MapEntry>> noteMaps;
@@ -407,13 +421,14 @@ class Reader {
     void readEnvelope(int id,Block body);
     void readWave(int id,Block body);
     void readMap(int id,Block body);
-    Code compile(const Block& body,int device,bool sub,NoteLength initial={});
-    Code& subroutine(int id,int device,NoteLength initial,const Location& at);
+    Code compile(const Block& body,int device,bool sub,int inherited=0);
+    Code& subroutine(int id,int device,int inherited,const Location& at);
+    const Code& playedSub(int id) const { return subCodes.at(subPlayed.at(id)); }
     void sequence(Cursor& c,State& state,Code& code,bool controlsOnly=false);
     void atCommand(Cursor& c,State& s,Code& out,bool controlsOnly);
     int noteNumber(Cursor& c);
     int duration(Cursor& c,State& state,bool& grace);
-    void emitNote(Code& out,State& state,int note,int length);
+    void emitNote(Code& out,State& state,int note,int length,bool plainDefault=false);
     void note(Cursor& c,State& state,Code& out,int number,bool rest);
     void validateTone(int device,int tone,const Location& at);
     void validateEnvelope(int id,int type,int device,const Location& at);
@@ -621,6 +636,7 @@ void Reader::readMap(int id,Block body) {
 int Reader::duration(Cursor& c,State& s,bool& grace) {
     Ticks total;
     grace=false;
+    s.plainDefault=false;
     bool first=true;
     for (;;) {
         c.skip();
@@ -639,6 +655,7 @@ int Reader::duration(Cursor& c,State& s,bool& grace) {
         const int length=explicitLength?c.range(1,1000000,"Note length"):s.length;
         Ticks value=raw?Ticks(length):Ticks(timebase,length);
         Ticks part=value;
+        if (!explicitLength && s.inherited) s.usesInherited=true;
         int dots=0;
         while (c.eat('.')) {
             if (++dots>8) c.location.error("At most eight dots are supported.");
@@ -646,9 +663,15 @@ int Reader::duration(Cursor& c,State& s,bool& grace) {
         }
         total+=value;
         if (total>Ticks(1000000)) c.location.error("Joined duration exceeds 1,000,000 ticks.");
-        if (!c.eat('^')) break;
+        if (!c.eat('^')) {
+            s.plainDefault=first && !explicitLength && s.inherited && dots==0;
+            break;
+        }
         first=false;
     }
+    // A subroutine is output once for all its callers, so this note always
+    // plays the driver default length; later notes take the carried fraction.
+    if (s.plainDefault) return s.inherited;
     const Ticks carried=s.fraction;
     const Ticks withFraction=timed(c.location,[&] { return total+carried; });
     const long long ticks=withFraction.floor();
@@ -696,12 +719,15 @@ static void roundPass(Code& out,State& s,std::size_t note,int length,const Ticks
 
 // A note of the driver default length ($EE, set by l) is one byte
 // ($00..$6C), whether its length is written or not.
-void Reader::emitNote(Code& out,State& s,int pitch,int length) {
+void Reader::emitNote(Code& out,State& s,int pitch,int length,bool plainDefault) {
     if (length<1) throw std::runtime_error("Internal error: invalid note duration.");
     while (length>0) {
         const int amount=(std::min)(length,255);
         s.lastNote=out.bytes.size(); s.lastLength=amount;
-        if (amount==s.devLen) { op(out,pitch<0?0x6C:pitch); s.useDev(); }
+        if (plainDefault && s.devLen==devUnchanged) {
+            // Its length is the caller's, so no pass may round it.
+            op(out,pitch<0?0x6C:pitch); s.useDev(); s.lastNote=noNote;
+        } else if (amount==s.devLen) { op(out,pitch<0?0x6C:pitch); s.useDev(); }
         else emit(out,pitch<0?0xEC:0x80+pitch,amount);
         length-=amount;
         if (length && pitch>=0) op(out,0x73);
@@ -714,7 +740,7 @@ void Reader::note(Cursor& c,State& s,Code& out,int pitch,bool rest) {
     int ticks=duration(c,s,grace);
     if (grace) s.grace+=ticks;
     else if (s.grace) {
-        ticks-=s.grace; s.grace=0;
+        ticks-=s.grace; s.grace=0; s.plainDefault=false;
         if (ticks<1) at.error("Grace notes consume the following note's entire length.");
     }
     if (!rest && s.map>=0) {
@@ -742,9 +768,9 @@ void Reader::note(Cursor& c,State& s,Code& out,int pitch,bool rest) {
         emitNote(out,s,delayed,echo);
         if (s.delayVolume>=0) {
             if (s.registerEnvelope>=0) emit(out,0xFB,s.registerEnvelope);
-            else emit(out,0xEF,s.volume);
+            else emit(out,0xEF,s.maxVolume?15:s.volume);
         }
-    } else emitNote(out,s,pitch,ticks);
+    } else emitNote(out,s,pitch,ticks,s.plainDefault);
     s.ticks+=ticks;
     if (pitch>=0) {
         s.history.push_back(pitch);
@@ -884,6 +910,7 @@ void Reader::sequence(Cursor& c,State& s,Code& out,bool controlsOnly) {
             s.loops.push_back({patch,s.octave,s.length,s.rawLength,count,s.fraction,s.ticks});
             s.loops.back().startDev=s.devLen;
             s.loops.back().devSet=false;
+            s.loops.back().startInherited=s.inherited;
             s.lastNote=noNote;
             out.requiredDepth=(std::max)(out.requiredDepth,static_cast<int>(s.loops.size()));
         } else if (cmd==']') {
@@ -894,11 +921,13 @@ void Reader::sequence(Cursor& c,State& s,Code& out,bool controlsOnly) {
             // A pass whose short notes rely on the default length at '[' must
             // start with it again. If that is not known, there are none.
             const int endDev=s.devLen;
-            const bool restore=n>=2 && loop.depends && loop.startDev>0 && endDev!=loop.startDev;
-            if (restore) { emit(out,0xEE,loop.startDev); s.setDev(loop.startDev); }
+            // The caller's default length is the one of the first caller here.
+            const int startDev=loop.startDev==devUnchanged && loop.startInherited?loop.startInherited:loop.startDev;
+            const bool restore=n>=2 && loop.depends && startDev>0 && endDev!=loop.startDev;
+            if (restore) { emit(out,0xEE,startDev); s.setDev(startDev); }
             op(out,0x6E);
             out.refs.push_back({loop.patch,RefKind::Local,static_cast<int>(out.bytes.size()),at});
-            if (loop.hasBreak) { s.octave=loop.octave; s.length=loop.length; s.rawLength=loop.raw; }
+            if (loop.hasBreak) { s.octave=loop.octave; s.length=loop.length; s.rawLength=loop.raw; s.inherited=loop.breakInherited; }
             // The body was compiled once with the fraction carried in source
             // order, but plays count times. Round each repeated part (before
             // and after ':') to whole ticks per pass, then carry what the
@@ -928,7 +957,8 @@ void Reader::sequence(Cursor& c,State& s,Code& out,bool controlsOnly) {
             // a pass after the first starts with the default length of the
             // previous pass's end, which ':' still has unless the part before
             // it sets its own.
-            if (!loop.hasBreak) s.devLen=restore?loop.startDev:endDev;
+            if (!loop.hasBreak) s.devLen=restore?startDev:endDev;
+            else if (restore && loop.breakDev==devUnchanged) s.devLen=startDev;
             else s.devLen=(n==1 || restore || loop.breakSet)?loop.breakDev:endDev;
         } else if (cmd==':') {
             if (controlsOnly) at.error("Loops are not allowed in a note map.");
@@ -938,23 +968,33 @@ void Reader::sequence(Cursor& c,State& s,Code& out,bool controlsOnly) {
             loop.hasBreak=true; loop.octave=s.octave; loop.length=s.length; loop.raw=s.rawLength;
             loop.breakFraction=s.fraction; loop.breakTicks=s.ticks; loop.breakNote=s.lastNote;
             loop.breakLength=s.lastLength; loop.breakDev=s.devLen; loop.breakSet=loop.devSet;
+            loop.breakInherited=s.inherited;
             s.lastNote=noNote;
             op(out,0x6F);
         } else if (cmd=='\\') {
             if (controlsOnly) at.error("Subroutine calls are not allowed in a note map.");
             const int id=c.range(0,65535,"Subroutine number");
-            const NoteLength initial{s.length,s.rawLength};
-            const auto& sub=subroutine(id,s.device,initial,at);
+            // The subroutine takes l as the driver default length: whole ticks.
+            const Ticks value=s.rawLength?Ticks(s.length):Ticks(timebase,s.length);
+            const long long nearest=timed(at,[&] { return (value+Ticks(1,2)).floor(); });
+            const int inherited=static_cast<int>(std::clamp(nearest,1LL,255LL));
+            const auto& sub=subroutine(id,s.device,inherited,at);
+            const auto& played=playedSub(id);
+            if (sub.usesDefault) {
+                if (nearest!=inherited) at.error("Subroutine \\"+std::to_string(id)+" uses the caller's default length, which must be 1..255 ticks here; change l or #Timebase.");
+                if (s.inherited) s.usesInherited=true;
+                if (s.devLen==inherited || (s.inherited && s.devLen==devUnchanged)) s.useDev();
+                else { emit(out,0xEE,inherited); s.setDev(inherited); }
+            }
             const int depth=static_cast<int>(s.loops.size())+1+sub.requiredDepth;
             if (depth>3) at.error("Combined loop/subroutine nesting exceeds three levels.");
             out.requiredDepth=(std::max)(out.requiredDepth,depth);
             op(out,0xF8); reference(out,RefKind::Sub,id,at);
-            out.refs.back().inherited=initial;
             // The call plays the subroutine's rounded ticks; carry its error.
             s.ticks+=sub.ticks;
             timed(at,[&] { s.fraction+=sub.ideal-sub.ticks; });
-            s.length=sub.exitLength.value; s.rawLength=sub.exitLength.raw;
-            if (sub.exitDev!=devUnchanged) s.setDev(sub.exitDev);
+            if (sub.exitLength) { s.length=sub.exitLength->value; s.rawLength=sub.exitLength->raw; s.inherited=0; }
+            if (played.exitDev!=devUnchanged) s.setDev(played.exitDev);
             s.lastNote=noNote;
         } else if (cmd=='!') {
             if (controlsOnly) at.error("The start marker ! is not a note-map command.");
@@ -971,6 +1011,7 @@ void Reader::sequence(Cursor& c,State& s,Code& out,bool controlsOnly) {
         } else if (low=='l') {
             if (controlsOnly) at.error("Length is not a note-map command.");
             s.rawLength=c.eat('%'); s.length=c.range(1,1000000,"Default length");
+            s.inherited=0;
             // The driver default length follows l when it is whole ticks
             // that fit a length byte.
             const Ticks value=s.rawLength?Ticks(s.length):Ticks(timebase,s.length);
@@ -990,6 +1031,7 @@ void Reader::sequence(Cursor& c,State& s,Code& out,bool controlsOnly) {
             emit(out,cmd=='K'?0x72:0x71,c.range(-128,127,"Key shift"));
         } else if (low=='v') {
             const int maximum=s.device==2?3:15;
+            s.maxVolume=false;
             c.skip(); const char sign=c.peek();
             if (sign=='+' || sign=='-') {
                 c.take(); const int value=c.range(0,maximum,"Relative volume");
@@ -1044,9 +1086,9 @@ void Reader::sequence(Cursor& c,State& s,Code& out,bool controlsOnly) {
     }
 }
 
-Code Reader::compile(const Block& body,int device,bool sub,NoteLength initial) {
+Code Reader::compile(const Block& body,int device,bool sub,int inherited) {
     State state; state.device=device; state.volume=device==2?3:15; Code code;
-    state.length=initial.value; state.rawLength=initial.raw;
+    if (sub) { state.length=state.inherited=inherited; state.rawLength=true; state.maxVolume=true; }
     // A track starts with the default length of its song descriptor; a
     // subroutine with its caller's.
     state.devLen=sub?devUnchanged:std::clamp(timebase/4,1,255);
@@ -1069,13 +1111,14 @@ Code Reader::compile(const Block& body,int device,bool sub,NoteLength initial) {
     // The L loop plays again with the default length it was compiled with.
     if (state.forever && state.foreverDepends && state.foreverDev>0 && state.devLen!=state.foreverDev) emit(code,0xEE,state.foreverDev);
     code.exitDev=state.devLen;
-    code.exitLength={state.length,state.rawLength};
+    if (!state.inherited) code.exitLength=NoteLength{state.length,state.rawLength};
+    code.usesDefault=state.usesInherited;
     op(code,sub?0x6E:0x7F);
     return code;
 }
-Code& Reader::subroutine(int id,int device,NoteLength initial,const Location& at) {
+Code& Reader::subroutine(int id,int device,int inherited,const Location& at) {
     const auto active=std::pair{id,device};
-    const SubKey key{id,device,initial};
+    const SubKey key{id,device,inherited};
     if (subBuilding.contains(active)) at.error("Recursive subroutine \\"+std::to_string(id)+".");
     if (subCodes.contains(key)) return subCodes.at(key);
     if (!subDefs.contains(id)) at.error("Undefined subroutine \\"+std::to_string(id)+".");
@@ -1084,9 +1127,10 @@ Code& Reader::subroutine(int id,int device,NoteLength initial,const Location& at
     // A subroutine keeps the #Timebase it was defined under, whoever calls it.
     const int callerTimebase=timebase;
     timebase=subTimebases.at(id);
-    auto code=compile(subDefs.at(id),device,true,initial);
+    auto code=compile(subDefs.at(id),device,true,inherited);
     timebase=callerTimebase;
     subBuilding.erase(active);
+    subPlayed.emplace(id,key); // keeps the first
     return subCodes.emplace(key,std::move(code)).first->second;
 }
 
@@ -1154,7 +1198,7 @@ Halt Reader::simulate(Sim& s,int device,const std::function<bool(Sim&,Byte)>& vi
             const auto* sub=refAt(*s.code,s.pc+1);
             if (!sub) throw std::runtime_error("Internal subroutine relocation error.");
             s.stack.push_back({true,0,s.code,s.pc+4});
-            s.code=&subCodes.at({sub->id,device,sub->inherited}); s.pc=0;
+            s.code=&playedSub(sub->id); s.pc=0;
         } else if (cmd==0xED) s.forever=++s.pc; // L is only in a track, outside loops
         else if (cmd==0x7F) { if (!s.forever) return Halt::Ended; s.pc=*s.forever; }
         else if (cmd==0x76) return Halt::Song;
@@ -1249,7 +1293,7 @@ int Reader::prepareStart(std::map<std::pair<int,int>,Code>& tracks,std::map<std:
             case 0x72: key=static_cast<std::int8_t>(arg()); keySeen=true; keySeq=state.seq; break;
             case 0xEF: {
                 const int value=arg();
-                if (value<16) volume=value;
+                if (value<16) volume=(std::min)(value,volumeMax);
                 else volume=std::clamp(volume+(value<0x20?value&15:static_cast<std::int8_t>(value)),0,volumeMax);
                 slots.erase(0xFB); volumeSeen=true; volumeSeq=state.seq; break;
             }
@@ -1377,7 +1421,7 @@ void Reader::link() {
     data={'G','B','D',2,static_cast<Byte>(songs.size()),static_cast<Byte>(waveCount)};
     data.resize(9+3*songs.size(),0);
     std::map<std::pair<int,int>,std::size_t> trackPatches,trackPositions;
-    std::map<SubKey,std::size_t> subPositions;
+    std::map<int,std::size_t> subPositions;
     std::map<int,std::size_t> envPositions;
     std::vector<std::size_t> starts;
     std::size_t index=0;
@@ -1429,12 +1473,9 @@ void Reader::link() {
                                      std::to_string(maxMusicBanks*musicBankSize/1024)+" KiB).");
         return at.front();
     };
-    for (const auto& [key,code]:subCodes) {
-        subPositions[key]=place(code);
-        const auto& [id,device,length]=key;
-        auto name="Sub"+std::to_string(id)+"_Device"+std::to_string(device);
-        if (length!=NoteLength{}) name+=(length.raw?"_Ticks":"_L")+std::to_string(length.value);
-        result.symbols.emplace_back(name,subPositions[key]);
+    for (const auto& [id,played]:subPlayed) {
+        subPositions[id]=place(subCodes.at(played));
+        result.symbols.emplace_back("Sub"+std::to_string(id),subPositions[id]);
     }
     for (const auto& [key,code]:tracks) {
         const auto pos=place(code); trackPositions[key]=pos; starts.push_back(pos);
@@ -1446,12 +1487,12 @@ void Reader::link() {
         putFar(trackPatches.at(key),pos);
         result.symbols.emplace_back("Music"+std::to_string(key.first)+"_Track"+std::to_string(key.second)+"_Start",pos);
     }
-    auto relocate=[&](const Code& code,int device,const Code* original=nullptr) {
+    auto relocate=[&](const Code& code,const Code* original=nullptr) {
         const auto& at=placed.at(&code);
         for (const auto& ref:code.refs) {
             std::size_t value=0;
             if (ref.kind==RefKind::Envelope) value=envPositions.at(ref.id);
-            else if (ref.kind==RefKind::Sub) value=subPositions.at({ref.id,device,ref.inherited});
+            else if (ref.kind==RefKind::Sub) value=subPositions.at(ref.id);
             else if (ref.kind==RefKind::Local) value=at.at(static_cast<std::size_t>(ref.id));
             else if (ref.kind==RefKind::Original) value=placed.at(original).at(static_cast<std::size_t>(ref.id));
             else {
@@ -1462,9 +1503,9 @@ void Reader::link() {
             putFar(at.at(ref.pos),value);
         }
     };
-    for (const auto& [key,code]:subCodes) relocate(code,std::get<1>(key));
-    for (const auto& [key,code]:tracks) relocate(code,songs.at(key.first).tracks.at(key.second).device);
-    for (const auto& [key,code]:entries) relocate(code,songs.at(key.first).tracks.at(key.second).device,&tracks.at(key));
+    for (const auto& [id,played]:subPlayed) relocate(subCodes.at(played));
+    for (const auto& [key,code]:tracks) relocate(code);
+    for (const auto& [key,code]:entries) relocate(code,&tracks.at(key));
     validateRuns(starts);
 }
 

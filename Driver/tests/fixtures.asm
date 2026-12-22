@@ -43,7 +43,7 @@ MusicData::
     far TiedSweepSong
     far SlurEnvelopeSong
     far StressSong
-    far BadWaveVolumeSong
+    far LimitedWaveVolumeSong
     far BadWaveEnvelopeSong
     far SmoothWaveSong
     far RapidWaveSong
@@ -495,11 +495,11 @@ StressWaveTrack:
     far TestWaveTEnv
     db 0, 57, CMD_END
 TestWaveTEnv: db 1, 2, 1, 0, 0, 0
-BadWaveVolumeSong:
+LimitedWaveVolumeSong:
     db 0, DEV_WAVE
-    far BadWaveVolumeTrack
+    far LimitedWaveVolumeTrack
     db 10, $FF
-BadWaveVolumeTrack:
+LimitedWaveVolumeTrack:
     db CMD_VOLUME, 4, 57, CMD_END
 ; Song kept for numbering: the driver no longer checks this value while playing.
 BadWaveEnvelopeSong:

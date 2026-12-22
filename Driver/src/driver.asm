@@ -792,6 +792,7 @@ RestoreTrackVolume:
     tr_get tSavedHEnv
     tr_set tHEnv
     ret
+; Absolute $00..$0F or relative; either is limited to the device's maximum.
 SetVolume:
     call RestoreTrackVolume
     read_seq
@@ -800,12 +801,7 @@ SetVolume:
     ld h, a
     ld a, l
     cp 16
-    jr nc, .relative
-    cp h
-    jr c, .store
-    jr z, .store
-    jp BadValue
-.relative:
+    jr c, .maximum
     cp $20
     jr nc, .signed
     and $0F

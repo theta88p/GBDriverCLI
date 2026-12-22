@@ -174,11 +174,12 @@ class CompilerTests(unittest.TestCase):
         self.assertEqual(long_form(data[far(code,1):far(code,1)+7],None),bytes([176,1,176,2,176,2,110]))
         self.assertEqual(list(code[-3:]),[176,23,127])
         inherited=self.binary(r'\1 { ccc } Music0 { Track0,0 l64 \1 \1 c4 }')
-        calls=long_form(track(inherited)[0])
-        self.assertEqual(calls[-3:],code[-3:])
-        for offset in (1,5):
-            pos=far(calls,offset)
-            self.assertEqual(inherited[pos:pos+7],bytes([176,1,176,2,176,2,110]))
+        # An inherited l is rounded to whole ticks instead: 1.5 becomes 2.
+        calls,_=track(inherited)
+        self.assertEqual(calls[:2],bytes([0xEE,2]))
+        self.assertEqual(far(calls,3),far(calls,7))
+        self.assertEqual(inherited[far(calls,3):][:4],bytes([0x30,0x30,0x30,110]))
+        self.assertEqual(calls[10:],bytes([176,24,127]))
         # So is the L loop.
         code,_=track(self.binary('Music0 { Track0,0 c4 L l64 ccc }'))
         self.assertEqual(list(long_form(code)),[176,24,0xED,176,1,176,2,176,2,127])
@@ -231,14 +232,15 @@ class CompilerTests(unittest.TestCase):
         self.assertEqual(code,bytes([0x30,0xED,0xEE,12,0x32,0x32,0x7F]))
         code,_=track(self.binary('Music0 { Track0,0 L c l8 d d }'))
         self.assertEqual(code,bytes([0xED,0x30,0xEE,12,0x32,0x32,0xEE,24,0x7F]))
-        # A subroutine has short notes only after its own l, and returns it.
+        # A subroutine has short notes for its own l, which it returns, and
+        # for the inherited one.
         data=self.binary('\\1 { l8 c c } Music0 { Track0,0 \\1 c8 c4 }')
         code,_=track(data)
         self.assertEqual(data[far(code,1):far(code,1)+5],bytes([0xEE,12,0x30,0x30,0x6E]))
         self.assertEqual(code[4:],bytes([0x30,0xB0,24,0x7F]))
         data=self.binary('\\1 { c c } Music0 { Track0,0 l8 \\1 c8 c4 }')
         code,_=track(data)
-        self.assertEqual(data[far(code,3):far(code,3)+5],bytes([0xB0,12,0xB0,12,0x6E]))
+        self.assertEqual(data[far(code,3):far(code,3)+3],bytes([0x30,0x30,0x6E]))
         self.assertEqual(code[6:],bytes([0x30,0xB0,24,0x7F]))
         # A pass rounded to whole ticks gives its last note a length byte again.
         code,_=track(self.binary('#Timebase 100\nMusic0 { Track0,0 l%8 [2 l12 cc] }'))
@@ -260,14 +262,62 @@ class CompilerTests(unittest.TestCase):
     def test_subroutine_inherited_length(self):
         data=self.binary(r'\1 { c } Music0 { Track0,0 l8 \1 \1 l16 \1 l%8 \1 }')
         code,_=track(data)
-        self.assertEqual(far(code,3),far(code,7))
-        for offset,ticks in [(3,12),(13,6),(19,8)]:
-            pos=far(code,offset)
-            self.assertEqual(data[pos:pos+3],bytes([0xB0,ticks,0x6E]))
+        pos=far(code,3)
+        self.assertEqual([far(code,i) for i in (7,13,19)],[pos]*3)
+        self.assertEqual([code[i:i+2] for i in (0,10,16)],[bytes([0xEE,n]) for n in (12,6,8)])
+        self.assertEqual(data[pos:pos+2],bytes([0x30,0x6E]))
         data=self.binary(r'\1 { \2 } \2 { c l16 } Music0 { Track0,0 l8 \1 c }')
         code,_=track(data)
         self.assertEqual(code[6:],bytes([0x30,0x7F]))
-        self.assertEqual(data[far(data,far(code,3)+1)+1],12)
+        self.assertEqual(data[far(data,far(code,3)+1):][:4],bytes([0x30,0xEE,6,0x6E]))
+
+    def sub_of(self,body,calls):
+        """The only subroutine called by a track, up to its end, and the track."""
+        data=self.binary('\\1 { '+body+' } Music0 { Track0,0 '+calls+' }')
+        code,_=track(data)
+        positions=[]; i=0
+        while i<len(code):
+            if code[i]==0xF8: positions.append(far(code,i+1))
+            i+=instruction_length(code[i])
+        self.assertEqual(len(set(positions)),1)
+        return data[positions[0]:],code
+
+    def test_subroutine_is_output_once(self):
+        # Written lengths stay, even one equal to the inherited length.
+        sub,_=self.sub_of('c8 c r c8.',r'l8 \1 l16 \1')
+        self.assertEqual(sub[:7],bytes([0xB0,12,0x30,0x6C,0xB0,18,0x6E]))
+        # Lengths computed from l follow the first call.
+        sub,_=self.sub_of('c. c^8 c',r'l8 \1 l16 \1')
+        self.assertEqual(sub[:6],bytes([0xB0,18,0xB0,24,0x30,0x6E]))
+        # So does the length a loop pass starts with again; the caller knows
+        # that it is what the call leaves in the driver.
+        sub,code=self.sub_of('[2 c l16 d] l4',r'l8 \1')
+        self.assertEqual(sub[5:13],bytes([0x30,0xEE,6,0x32,0xEE,12,0x6E,0xEE]))
+        sub,code=self.sub_of('[2 c : l16 d]',r'l8 \1 l4 \1 c')
+        self.assertEqual(sub[5:13],bytes([0x30,0x6F,0xEE,6,0x32,0xEE,12,0x6E]))
+        self.assertEqual(code[-3:],bytes([0xB0,24,0x7F]))
+        # A caller's loop restores the length its call relies on.
+        _,code=self.sub_of('c',r'l8 [2 \1 l16 d]')
+        self.assertEqual(code[-7:],bytes([0xEE,6,0x32,0xEE,12,0x6E,0x7F]))
+        # The fraction of written lengths does not reach inherited ones.
+        data=self.binary('#Timebase 100\n\\1 { c12 c12 c c12 } Music0 { Track0,0 l8 \\1 }')
+        code,_=track(data)
+        self.assertEqual(code[:2],bytes([0xEE,13])) # 12.5
+        self.assertEqual(data[far(code,3):][:8],bytes([0xB0,8,0xB0,8,0x30,0xB0,9,0x6E]))
+        # The driver takes 1..255 ticks; that matters only if l is used.
+        for length in ('l%256','l256'):
+            p=self.run_cli('\\1 { c } Music0 { Track0,0 '+length+' \\1 }',success=False)
+            self.assertIn('1..255 ticks',p.stdout+p.stderr)
+            self.binary('\\1 { c4 } Music0 { Track0,0 '+length+' \\1 }')
+        # Every channel shares it too, but its commands are checked for each.
+        data=self.binary('\\1 { c } Music0 { '+' '.join(f'Track{i},{i} \\1' for i in range(4))+' }')
+        self.assertEqual(len({far(track(data,0,i)[0],1) for i in range(4)}),1)
+        for body,first,second in (('v4 c',0,2),('hs1,0,1 c',0,1),('vr$F1 c',1,2),('nr$35 c',3,0)):
+            self.run_cli('\\1 { '+body+f' }} Music0 {{ Track0,{first} \\1 }}')
+            self.run_cli('\\1 { '+body+f' }} Music0 {{ Track0,{first} \\1 Track1,{second} \\1 }}',success=False)
+        # A start inside the call gets the inherited length.
+        _,head,_=self.start_entry('\\1 { c ! d } Music0 { Track0,0 l8 \\1 }')
+        self.assertIn(bytes([0xEE,12]),head)
 
     def test_loop_relocations_and_subroutines(self):
         data=self.binary('\\1 { d }\nMusic0 { Track0,0 [2 c : \\1 ] e }')
@@ -275,7 +325,7 @@ class CompilerTests(unittest.TestCase):
         self.assertEqual(code[:2],bytes([109,2]))
         self.assertEqual(far(code,2),start+len(code)-2) # the exit is e
         code=long_form(code)
-        self.assertEqual(data[far(code,9):far(code,9)+3],bytes([178,24,110]))
+        self.assertEqual(data[far(code,9):far(code,9)+2],bytes([0x32,110]))
         self.assertEqual(code[-3:],bytes([180,24,127]))
 
     def test_combined_stack_depth(self):
@@ -417,8 +467,8 @@ class CompilerTests(unittest.TestCase):
         _,bank,_=self.compile_near_bank_end('l%1 o4 [3 @v0 cdefg] a',rom,['-g'],'@E0 {15 F1 9 F0}\n')
         sym=self.sym_file(rom.with_suffix('.sym'))
         self.assertEqual(sym['Envelope0'][0],1)
-        self.assertEqual(sym['Sub1_Device1'][0],1)
-        self.assertGreater(sym['Music1_Track0'][0],sym['Sub1_Device1'][0])
+        self.assertEqual(sym['Sub1'][0],1)
+        self.assertGreater(sym['Music1_Track0'][0],sym['Sub1'][0])
         player=Player('dsp-bank-loop')
         try:
             frames=player.run(0,17)
@@ -877,6 +927,17 @@ class CompilerTests(unittest.TestCase):
                     self.assertEqual(f['regs'][12]&0x60,levels[expected])
         frames=play('Music0 {Track0,2 a%10 Track1,0 a%10 Track2,1 a%10 Track3,3 a%10}',1)
         self.assertEqual([t[9] for t in frames[0]['tracks'][:4]],[3,15,15,15])
+        # A subroutine shared by wave and pulse returns each to its own maximum
+        # after a pseudo-delay tail, whichever channel is compiled first.
+        for devices in ((2,0),(0,2)):
+            with self.subTest(devices=devices):
+                frames=play('\\0 {l%8 pd1,1,48 a a} Music0 {'+' '.join(f'Track{i},{d} \\0 r1' for i,d in enumerate(devices))+'}',24)
+                for i,d in enumerate(devices):
+                    maximum=3 if d==2 else 15
+                    seen=[f['tracks'][i][9] for f in frames]
+                    changes=[v for k,v in enumerate(seen) if not k or v!=seen[k-1]]
+                    self.assertEqual(changes[:3],[maximum,1,maximum])
+                    self.assertEqual({f['tracks'][i][0] for f in frames},{1})
         code,_=track(self.binary('Music0 {Track0,2 l4 pd1,1,16 a}'))
         self.assertEqual(code,bytes([185,18,239,1,185,6,239,3,127]))
         for body in ['v4 a','v15 a','v+4 a','v-4 a','pd1,4,16 a','@v0 a','@M0 a','\\0']:
@@ -940,7 +1001,7 @@ class CompilerTests(unittest.TestCase):
         source='@M0 {c4 nr$35\nd4 nr$08} $sound {nr$FF} \\0 {nr$00 a} Music0 {Track0,3 @M0 cd $sound \\0}'
         data=self.binary(source)
         self.assertIn(bytes([0xFC,0x35,0x80+48,24,0xFC,8,0x80+50,24,0xFC,255,0xF8]),long_form(track(data)[0]))
-        self.assertIn(bytes([0xFC,0,0x80+57,24]),data)
+        self.assertIn(bytes([0xFC,0,57,0x6E]),data)
         data=self.binary('@E0 {nr$00 F2 | nr$01 F3 1 F0 | nr$FF} Music0 {Track0,3 @t0,4 a}')
         code,_=track(data); at=far(code,1)
         self.assertEqual(code[4],4)
@@ -1068,7 +1129,7 @@ class CompilerTests(unittest.TestCase):
         source='$sound {vr$F1} \\0 {vr$A2 a} Music0 {Track0,0 $sound c \\0}'
         data=self.binary(source)
         self.assertIn(bytes([0xFB,0xF1,0x80+48,24,0xF8]),long_form(track(data)[0]))
-        self.assertIn(bytes([0xFB,0xA2,0x80+57,24]),data)
+        self.assertIn(bytes([0xFB,0xA2,57,0x6E]),data)
         # Relative volume uses the track level saved before vr.
         code,_=track(self.binary('Music0 {Track0,0 v7 vr$A1 v+2 c pd1,4,16 d}'))
         self.assertEqual(code[-3:],bytes([0xEF,9,0x7F]))
@@ -1463,7 +1524,7 @@ class CompilerTests(unittest.TestCase):
         head=long_form(head)
         self.assertEqual(head[:4],bytes([0xB4,24,0xB5,24]))
         self.assertEqual(head[4],0xF8)
-        self.assertEqual(data[far(head,5):far(head,5)+7],bytes([0xB0,24,0xB2,24,0xB4,24,0x6E]))
+        self.assertEqual(data[far(head,5):far(head,5)+4],bytes([0x30,0x32,0x34,0x6E]))
         self.assertEqual(head[8:],bytes([0xB5,24]))
         self.assertEqual(data[target:target+2],bytes([0x37,0x7F]))
         # A loop break on the final pass is unrolled too.

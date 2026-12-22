@@ -66,7 +66,7 @@ Both tracks repeat one bar at 120 BPM. `MusicN` defines a song (0–65535). By d
 | `p3`, `@pan3`, `@mv7,7` | Pan 0 off, 1 right, 2 left, 3 both. `@mv` sets left and right master levels (0–7 each). |
 | `[2 c d : e ]` | Play `c d e c d`. The last pass skips everything after `:` up to `]`. |
 | `L`, `!`, `@p1` | Loop from `L` at the end of the track. Mark a playback start with `!`. Switch to `Music1` with `@p1`. |
-| `$lead { c e g }`, `\0 { c g }` | Define a macro or subroutine outside a song. Use `$lead` or `\0` in a track. Subroutines start at `o4` and inherit the caller’s `l`. Changes to `l` persist after return. Loops and calls share a three-level nesting limit. |
+| `$lead { c e g }`, `\0 { c g }` | Define a macro or subroutine outside a song. Use `$lead` or `\0` in a track. Subroutines start at `o4` and inherit the caller’s `l`, rounded to whole ticks (1–255). Each is stored once and shared by all its calls on every channel, so lengths derived from the inherited `l`, such as `c.` or `c^8`, follow the first call; write them out (`c8.`) or set `l` inside if calls use different `l`. Changes to `l` persist after return. Loops and calls share a three-level nesting limit. |
 | `//`, `;`, `/* … */` | Line comments and block comments. |
 
 ### Waves and effects
